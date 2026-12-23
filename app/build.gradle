@@ -10,27 +10,31 @@ android {
         applicationId 'tw.fcc.origshare'
         minSdk 29          // Android 10: ACCESS_MEDIA_LOCATION + setRequireOriginal
         targetSdk 35
-        versionCode 10
-        versionName '1.8.0'
+        versionCode 11
+        versionName '1.9.0'
     }
 
-    // Fixed key so new versions install over old ones. Not a secret: personal sideload tool only.
+    // Release key lives only in CI: decrypted from signing/release.p12.enc with the repo secret
+    // ORIGSHARE_KEY_PASS. Without it (local builds) the release falls back to the debug key,
+    // which can never update an installed release build.
+    def ks = System.getenv('ORIGSHARE_KS')
+    def ksPass = System.getenv('ORIGSHARE_KEY_PASS')
     signingConfigs {
-        shared {
-            storeFile file('origshare.keystore')
-            storePassword 'origshare'
-            keyAlias 'origshare'
-            keyPassword 'origshare'
+        release {
+            if (ks && ksPass) {
+                storeFile file(ks)
+                storeType 'pkcs12'
+                storePassword ksPass
+                keyAlias 'origshare'
+                keyPassword ksPass
+            }
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.shared
-        }
-        debug {
-            signingConfig signingConfigs.shared
+            signingConfig (ks && ksPass) ? signingConfigs.release : signingConfigs.debug
         }
     }
 

@@ -23,7 +23,36 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Prepare release signing key
+        env:
+          PASS: ${{ secrets.ORIGSHARE_KEY_PASS }}
+        run: |
+          if [ -z "$PASS" ]; then
+            echo "::error::Missing repo secret ORIGSHARE_KEY_PASS (Settings → Secrets and variables → Actions)."
+            exit 1
+          fi
+          if [ ! -f signing/release.p12.enc ]; then
+            # First run after the key rotation: create the key here, keep only an encrypted copy in git.
+            keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/release.p12" \
+              -storepass "$PASS" -keypass "$PASS" -alias origshare -keyalg RSA -keysize 4096 \
+              -validity 10000 -dname "CN=OrigShare, O=fcc719"
+            mkdir -p signing
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+              -in "$RUNNER_TEMP/release.p12" -out signing/release.p12.enc -pass env:PASS
+            git config user.name ci; git config user.email ci@users.noreply.github.com
+            git add signing/release.p12.enc
+            git commit -m "ci: add encrypted release signing key [skip ci]"
+            git push
+          else
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+              -in signing/release.p12.enc -out "$RUNNER_TEMP/release.p12" -pass env:PASS
+          fi
+          echo "ORIGSHARE_KS=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          keytool -list -v -storetype PKCS12 -keystore "$RUNNER_TEMP/release.p12" -storepass "$PASS" | grep -E "SHA256:" | head -1
+
       - name: Build release APK
+        env:
+          ORIGSHARE_KEY_PASS: ${{ secrets.ORIGSHARE_KEY_PASS }}
         run: |
           set -o pipefail
           gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
@@ -32,7 +61,7 @@ jobs:
         if: failure()
         run: |
           git config user.name ci; git config user.email ci@users.noreply.github.com
-          cp build.log /tmp/build.log
+          cp build.log /tmp/build.log 2>/dev/null || echo "failed before the gradle build (see Actions log)" > /tmp/build.log
           git checkout --orphan ci-log
           git rm -rfq .
           cp /tmp/build.log build.log
