@@ -124,12 +124,20 @@ public class PhotoServer extends Thread {
             switch (path) {
                 case "/": send(out, 200, "text/html; charset=utf-8", bytes(WebPage.HTML)); break;
                 case "/api/info": send(out, 200, "application/json", bytes(info())); break;
-                case "/api/list": send(out, 200, "application/json", bytes(list(
-                        intParam(req, "offset", 0), intParam(req, "limit", 60)))); break;
-                case "/api/gps": send(out, 200, "application/json",
-                        bytes(gps(longParam(req, "id")))); break;
-                case "/thumb": thumb(out, longParam(req, "id")); break;
-                case "/file": file(out, longParam(req, "id")); break;
+                case "/api/list": send(out, 200, "application/json", bytes(list())); break;
+                case "/api/gps":
+                case "/thumb":
+                case "/file": {
+                    long id = longParam(req, "id");
+                    if (!ShareState.contains(id)) { // only photos the sender chose
+                        send(out, 403, "text/plain; charset=utf-8", bytes("這張照片沒有被分享"));
+                        break;
+                    }
+                    if (path.equals("/api/gps")) send(out, 200, "application/json", bytes(gps(id)));
+                    else if (path.equals("/thumb")) thumb(out, id);
+                    else file(out, id);
+                    break;
+                }
                 case "/zip": zip(out, req.getQueryParameter("ids")); break;
                 default: send(out, 404, "text/plain; charset=utf-8", bytes("Not found"));
             }
@@ -170,10 +178,6 @@ public class PhotoServer extends Thread {
 
     private static byte[] bytes(String s) {
         return s.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static int intParam(Uri u, String k, int def) {
-        try { return Integer.parseInt(u.getQueryParameter(k)); } catch (Exception e) { return def; }
     }
 
     private static long longParam(Uri u, String k) {
@@ -229,26 +233,22 @@ public class PhotoServer extends Thread {
         return o.toString();
     }
 
-    private String list(int offset, int limit) throws Exception {
+    private String list() throws Exception {
+        JSONObject o = new JSONObject();
         JSONArray arr = new JSONArray();
-        limit = Math.max(1, Math.min(limit, 300));
-        try (Cursor c = ctx.getContentResolver().query(IMAGES, COLS, null, null,
-                MediaStore.Images.Media.DATE_ADDED + " DESC")) {
-            if (c != null && c.moveToPosition(Math.max(0, offset))) {
-                int n = 0;
-                do {
-                    Item it = read(c);
-                    JSONObject o = new JSONObject();
-                    o.put("id", it.id);
-                    o.put("name", it.name);
-                    o.put("size", it.size);
-                    o.put("taken", it.taken);
-                    o.put("bucket", it.bucket == null ? "" : it.bucket);
-                    arr.put(o);
-                } while (++n < limit && c.moveToNext());
-            }
+        for (long id : ShareState.list()) {
+            Item it = item(id);
+            if (it == null) continue;
+            JSONObject j = new JSONObject();
+            j.put("id", it.id);
+            j.put("name", it.name);
+            j.put("size", it.size);
+            j.put("taken", it.taken);
+            arr.put(j);
         }
-        return arr.toString();
+        o.put("version", ShareState.version());
+        o.put("items", arr);
+        return o.toString();
     }
 
     /** Opens the photo; tries the un-redacted original first. Returns null on failure. */
@@ -346,6 +346,7 @@ public class PhotoServer extends Thread {
         for (String s : ids.split(",")) {
             long id;
             try { id = Long.parseLong(s.trim()); } catch (Exception e) { continue; }
+            if (!ShareState.contains(id)) continue;
             Item it = item(id);
             if (it == null) continue;
             boolean[] orig = {false};

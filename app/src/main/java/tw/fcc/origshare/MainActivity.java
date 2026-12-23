@@ -216,6 +216,21 @@ public class MainActivity extends Activity {
             }
         }
 
+        // --- step 2: sender chooses photos ---
+        int n = ShareState.size();
+        View.OnClickListener pick = v -> startActivity(new Intent(this, PickerActivity.class));
+        if (n == 0) {
+            shareBox.addView(card("① 選擇要分享的照片",
+                    "對方只看得到你在這裡勾選的照片，其他照片完全看不到。",
+                    C_ACC, 0xFFE9EEFB, "選擇照片", pick));
+        } else {
+            shareBox.addView(card("① 已選 " + n + " 張照片",
+                    "對方只看得到這 " + n + " 張。改選之後，對方的網頁會自動更新。",
+                    C_OK, C_OK_BG, "重新選擇", pick));
+        }
+        View gap = new View(this);
+        shareBox.addView(gap, new LinearLayout.LayoutParams(1, dp(14)));
+
         List<String[]> addrs = localAddresses();
         if (addrs.isEmpty()) {
             shareBox.addView(card("📶 還沒有網路",
@@ -229,7 +244,7 @@ public class MainActivity extends Activity {
 
         LinearLayout c = panel(Color.WHITE);
         c.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView h = text("用要接收照片的手機掃這個 QR Code", 18, true, 0xFF1B1D24);
+        TextView h = text("② 用要接收照片的手機掃這個 QR Code", 18, true, 0xFF1B1D24);
         h.setGravity(Gravity.CENTER);
         c.addView(h);
         TextView sub = text("（用相機 App 掃，掃到後點開連結）", 14, false, 0xFF6B7080);
@@ -278,10 +293,11 @@ public class MainActivity extends Activity {
         LinearLayout tips = panel(Color.WHITE);
         tips.addView(text("怎麼用", 16, true, 0xFF1B1D24));
         tips.addView(text(
-                "1. 兩支手機連同一個 Wi-Fi；或這支開「個人熱點」，另一支連上它\n"
-                        + "2. 另一支手機掃上面的 QR Code\n"
-                        + "3. 在打開的網頁上點選照片 →「逐張下載」\n"
-                        + "4. 照片左下角 📍 = 有位置；⚠ = 這張拍的時候就沒記錄位置\n\n"
+                "1. 在這支手機選好要分享的照片\n"
+                        + "2. 兩支手機連同一個 Wi-Fi；或這支開「個人熱點」，另一支連上它\n"
+                        + "3. 另一支手機掃上面的 QR Code，按「下載」\n"
+                        + "4. 照片左下角 📍 = 有位置；⚠ = 拍的時候就沒記錄位置\n\n"
+                        + "• 本 App 只在你們兩支手機之間直接傳，不會上傳到任何網路伺服器\n"
                         + "• 傳的時候請讓這個畫面開著\n"
                         + "• 掃到卻打不開網頁：多半是 Wi-Fi 擋住手機互連，改用熱點\n"
                         + "• 關掉 App 後這個 QR Code 就失效，別人拿到也看不到照片",
