@@ -230,6 +230,7 @@ public class PhotoServer extends Thread {
         JSONObject o = new JSONObject();
         o.put("location", hasLocationPermission());
         o.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+        o.put("prefix", downloadName(""));
         return o.toString();
     }
 
@@ -244,6 +245,7 @@ public class PhotoServer extends Thread {
             j.put("name", it.name);
             j.put("size", it.size);
             j.put("taken", it.taken);
+            j.put("sent", History.isSent(ctx, it.id));
             arr.put(j);
         }
         o.put("version", ShareState.version());
@@ -264,6 +266,22 @@ public class PhotoServer extends Thread {
         try {
             isOriginal[0] = false;
             return cr.openFileDescriptor(base, "r");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** null = cannot open; otherwise {lat, lon} or empty array when the photo has no GPS. */
+    static float[] readGps(Context ctx, long id) {
+        Uri base = ContentUris.withAppendedId(IMAGES, id);
+        ContentResolver cr = ctx.getContentResolver();
+        Uri u = base;
+        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION)
+                == PackageManager.PERMISSION_GRANTED) u = MediaStore.setRequireOriginal(base);
+        try (InputStream in = cr.openInputStream(u)) {
+            if (in == null) return null;
+            float[] ll = new float[2];
+            return new ExifInterface(in).getLatLong(ll) ? ll : new float[0];
         } catch (Exception e) {
             return null;
         }
@@ -315,6 +333,11 @@ public class PhotoServer extends Thread {
         return "Content-Disposition: attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + enc + "\r\n";
     }
 
+    /** Prefix so received files are easy to find: search "原檔傳" in My Files. */
+    static String downloadName(String name) {
+        return "原檔傳_" + name;
+    }
+
     private void file(OutputStream out, long id) throws IOException {
         Item it = item(id);
         boolean[] orig = {false};
@@ -327,9 +350,11 @@ public class PhotoServer extends Thread {
              InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p.dup())) {
             String type = it.mime == null ? "application/octet-stream" : it.mime;
             writeHead(out, 200, type, p.getStatSize(),
-                    disposition(it.name) + "X-OrigShare-Original: " + orig[0] + "\r\n");
+                    disposition(downloadName(it.name)) + "X-OrigShare-Original: " + orig[0] + "\r\n");
             copy(in, out);
             out.flush();
+            History.markSent(ctx, id);   // reached only when every byte was written
+            ShareState.bump();
         }
     }
 
@@ -343,6 +368,7 @@ public class PhotoServer extends Thread {
         ZipOutputStream z = new ZipOutputStream(out);
         z.setLevel(Deflater.NO_COMPRESSION); // photos don't compress; keep it fast
         Set<String> used = new HashSet<>();
+        java.util.List<Long> delivered = new java.util.ArrayList<>();
         for (String s : ids.split(",")) {
             long id;
             try { id = Long.parseLong(s.trim()); } catch (Exception e) { continue; }
@@ -367,9 +393,12 @@ public class PhotoServer extends Thread {
                 copy(in, z);
                 z.closeEntry();
             }
+            delivered.add(id);
         }
         z.finish();
         out.flush();
+        for (long id : delivered) History.markSent(ctx, id);
+        ShareState.bump();
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

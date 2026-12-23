@@ -38,6 +38,8 @@ public class PickerActivity extends Activity {
     private static final int C_ACC = 0xFF2F5BD3;
 
     private final List<Long> ids = new ArrayList<>();
+    private final List<String> mimes = new ArrayList<>();
+    private final java.util.Map<Long, Integer> gpsState = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<Long> chosen = new LinkedHashSet<>();
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -130,15 +132,18 @@ public class PickerActivity extends Activity {
 
     private void loadIds() {
         try (Cursor c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                new String[]{MediaStore.Images.Media._ID}, null, null,
+                new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.MIME_TYPE}, null, null,
                 MediaStore.Images.Media.DATE_ADDED + " DESC")) {
-            while (c != null && c.moveToNext()) ids.add(c.getLong(0));
+            while (c != null && c.moveToNext()) {
+                ids.add(c.getLong(0));
+                mimes.add(c.getString(1));
+            }
         } catch (Exception ignored) { }
         chosen.retainAll(new LinkedHashSet<>(ids));
     }
 
     private void update() {
-        countText.setText("已選 " + chosen.size() + " 張　（對方只看得到你選的這些）");
+        countText.setText("已選 " + chosen.size() + " 張（對方只看得到這些）\n📍有位置　⚠無位置　已傳＝傳過了");
         doneBtn.setText(chosen.isEmpty() ? "完成" : "分享 " + chosen.size() + " 張");
     }
 
@@ -176,6 +181,9 @@ public class PickerActivity extends Activity {
                 FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.TOP | Gravity.END);
                 lp.setMargins(0, dp(5), dp(5), 0);
                 f.addView(ck, lp);
+                f.addView(badge("gps"), badgeLp(Gravity.BOTTOM | Gravity.START));
+                f.addView(badge("sent"), badgeLp(Gravity.BOTTOM | Gravity.END));
+                f.addView(badge("type"), badgeLp(Gravity.TOP | Gravity.START));
                 cell = f;
             }
             long id = ids.get(pos);
@@ -198,11 +206,73 @@ public class PickerActivity extends Activity {
                 });
             }
             bindCheck(cell, chosen.contains(id));
+            bindBadges(cell, id, mimes.get(pos));
             return cell;
         }
     }
 
     private static final int R_ID = 0x7f0f0001;
+    private static final int R_GPS = 0x7f0f0002;
+
+    private TextView badge(String tag) {
+        TextView t = new TextView(this);
+        t.setTag(tag);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        t.setTextColor(Color.WHITE);
+        t.setPadding(dp(4), 0, dp(4), 0);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(0x99000000);
+        d.setCornerRadius(dp(5));
+        t.setBackground(d);
+        return t;
+    }
+
+    private FrameLayout.LayoutParams badgeLp(int gravity) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, -2, gravity);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        return lp;
+    }
+
+    private void bindBadges(View cell, long id, String mime) {
+        TextView type = cell.findViewWithTag("type");
+        String label = mime == null ? "" : mime.contains("heic") || mime.contains("heif") ? "HEIC"
+                : mime.contains("png") ? "PNG" : mime.contains("webp") ? "WEBP"
+                : mime.contains("gif") ? "GIF" : mime.contains("dng") ? "RAW" : "";
+        type.setText(label);
+        type.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
+
+        TextView sent = cell.findViewWithTag("sent");
+        boolean wasSent = History.isSent(this, id);
+        sent.setText("已傳");
+        sent.setVisibility(wasSent ? View.VISIBLE : View.GONE);
+
+        TextView g = cell.findViewWithTag("gps");
+        g.setTag(R_GPS, id);
+        Integer st = gpsState.get(id);
+        showGps(g, st);
+        if (st == null) {
+            pool.execute(() -> {
+                float[] ll = PhotoServer.readGps(PickerActivity.this, id);
+                int v = ll == null ? -1 : ll.length == 2 ? 1 : 0;
+                gpsState.put(id, v);
+                ui.post(() -> {
+                    Object tag = g.getTag(R_GPS);
+                    if (tag != null && (long) tag == id) showGps(g, v);
+                });
+            });
+        }
+    }
+
+    private void showGps(TextView g, Integer st) {
+        if (st == null) { g.setVisibility(View.GONE); return; }
+        g.setVisibility(View.VISIBLE);
+        GradientDrawable d = new GradientDrawable();
+        d.setCornerRadius(dp(5));
+        if (st == 1) { g.setText("📍"); d.setColor(0x99000000); }
+        else if (st == 0) { g.setText("⚠無位置"); d.setColor(0xD9B42318); }
+        else { g.setText("?"); d.setColor(0x99000000); }
+        g.setBackground(d);
+    }
 
     private static class SquareFrame extends FrameLayout {
         SquareFrame(android.content.Context c) { super(c); }

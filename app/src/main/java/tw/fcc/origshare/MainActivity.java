@@ -166,6 +166,11 @@ public class MainActivity extends Activity {
 
     private void refresh() {
         if (statusBox == null) return;
+        refreshMain();
+        shareBox.addView(controlsPanel());
+    }
+
+    private void refreshMain() {
         maybeRequestLocation();
         statusBox.removeAllViews();
         shareBox.removeAllViews();
@@ -306,6 +311,64 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(14);
         shareBox.addView(tips, tlp);
+    }
+
+    /** Grant / revoke permissions and clear the delivery history. */
+    private View controlsPanel() {
+        LinearLayout p = panel(Color.WHITE);
+        p.addView(text("權限與紀錄", 16, true, 0xFF1B1D24));
+        String media = hasFullMedia() ? "全部照片 ✅" : hasPartialMedia() ? "部分照片 ⚠️" : "未允許 ❌";
+        p.addView(text("讀取照片：" + media + "　照片位置：" + (hasLocation() ? "✅" : "❌")
+                + "\n用完建議撤銷權限，下次要用時 App 會再詢問。", 14, false, 0xFF3A3F4B));
+
+        LinearLayout.LayoutParams full = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        full.topMargin = dp(10);
+
+        boolean any = hasFullMedia() || hasPartialMedia() || hasLocation();
+        if (any) {
+            p.addView(button("用完了：撤銷權限並關閉 App", true, v -> revokeAndExit()), full);
+        } else {
+            p.addView(button("允許權限", true, v -> {
+                askedLocationOnce = false;
+                requestMediaPermission();
+            }), full);
+        }
+        LinearLayout.LayoutParams full2 = new LinearLayout.LayoutParams(full);
+        p.addView(button("開啟系統權限設定（手動開／關）", false, v -> openAppSettings()), full2);
+
+        int sent = History.count(this);
+        LinearLayout.LayoutParams full3 = new LinearLayout.LayoutParams(full);
+        p.addView(button("清除「已傳」紀錄（" + sent + " 張）", false, v -> {
+            History.clear(this);
+            ShareState.bump();
+            Toast.makeText(this, "已清除，所有照片都會顯示為未傳過", Toast.LENGTH_SHORT).show();
+            refresh();
+        }), full3);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        p.setLayoutParams(lp);
+        return p;
+    }
+
+    private void revokeAndExit() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            java.util.List<String> perms = new java.util.ArrayList<>();
+            perms.add(Manifest.permission.READ_MEDIA_IMAGES);
+            perms.add(Manifest.permission.ACCESS_MEDIA_LOCATION);
+            if (Build.VERSION.SDK_INT >= 34) perms.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
+            revokeSelfPermissionsOnKill(perms);
+            Toast.makeText(this, "已撤銷權限，App 關閉", Toast.LENGTH_LONG).show();
+            if (server != null) server.shutdown();
+            finishAndRemoveTask();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> android.os.Process.killProcess(android.os.Process.myPid()), 800);
+        } else {
+            Toast.makeText(this, "這個 Android 版本要在系統設定裡手動關閉權限", Toast.LENGTH_LONG).show();
+            openAppSettings();
+        }
     }
 
     // ---------- helpers ----------

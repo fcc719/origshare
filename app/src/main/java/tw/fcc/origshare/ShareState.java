@@ -30,6 +30,11 @@ final class ShareState {
         return selected.size();
     }
 
+    /** Something the receiver should re-fetch changed (e.g. a photo was delivered). */
+    static synchronized void bump() {
+        version++;
+    }
+
     static synchronized int version() {
         return version;
     }
