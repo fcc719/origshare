@@ -6,19 +6,29 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
@@ -26,17 +36,25 @@ import java.net.NetworkInterface;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
 
     private static final int REQ_MEDIA = 1;
     private static final int REQ_LOCATION = 2;
 
+    private static final int C_OK = 0xFF1E7F4E, C_OK_BG = 0xFFE6F4EC;
+    private static final int C_WARN = 0xFFB54708, C_WARN_BG = 0xFFFFF4E5;
+    private static final int C_BAD = 0xFFB42318, C_BAD_BG = 0xFFFEECEB;
+    private static final int C_ACC = 0xFF2F5BD3;
+
     private PhotoServer server;
     private String token;
-    private TextView permText;
-    private LinearLayout urlBox;
+    private LinearLayout statusBox, shareBox;
+    private int addrIndex = 0;
+    private boolean askedLocationOnce = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,19 +89,17 @@ public class MainActivity extends Activity {
         return new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
     }
 
-    boolean hasMedia() {
-        if (Build.VERSION.SDK_INT >= 34
-                && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) return true;
+    private boolean hasFullMedia() {
         if (Build.VERSION.SDK_INT >= 33) return granted(Manifest.permission.READ_MEDIA_IMAGES);
         return granted(Manifest.permission.READ_EXTERNAL_STORAGE);
     }
 
-    boolean hasFullMedia() {
-        if (Build.VERSION.SDK_INT >= 33) return granted(Manifest.permission.READ_MEDIA_IMAGES);
-        return granted(Manifest.permission.READ_EXTERNAL_STORAGE);
+    private boolean hasPartialMedia() {
+        return !hasFullMedia() && Build.VERSION.SDK_INT >= 34
+                && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
     }
 
-    boolean hasLocation() {
+    private boolean hasLocation() {
         return granted(Manifest.permission.ACCESS_MEDIA_LOCATION);
     }
 
@@ -92,123 +108,251 @@ public class MainActivity extends Activity {
     }
 
     private void requestMediaPermission() {
-        if (!hasMedia()) {
+        if (!hasFullMedia() && !hasPartialMedia()) {
             requestPermissions(mediaPermissions(), REQ_MEDIA);
         } else {
-            requestLocationPermission();
+            maybeRequestLocation();
         }
     }
 
-    // Requested after the media permission, as Android expects.
-    private void requestLocationPermission() {
-        if (!hasLocation()) {
+    /** Android only grants media-location once full photo access is granted. */
+    private void maybeRequestLocation() {
+        if (hasFullMedia() && !hasLocation() && !askedLocationOnce) {
+            askedLocationOnce = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_MEDIA_LOCATION}, REQ_LOCATION);
-        } else {
-            refresh();
         }
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
-        if (code == REQ_MEDIA && hasMedia()) {
-            requestLocationPermission();
-        } else {
-            refresh();
-        }
+        if (code == REQ_MEDIA) maybeRequestLocation();
+        refresh();
+    }
+
+    private void openAppSettings() {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", getPackageName(), null));
+        startActivity(i);
     }
 
     // ---------- UI ----------
 
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0xFFF6F7FB);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(20);
-        root.setPadding(pad, dp(36), pad, pad);
+        int pad = dp(18);
+        root.setPadding(pad, dp(32), pad, dp(32));
         scroll.addView(root);
 
-        TextView title = text("原檔傳 OrigShare", 26, true);
-        root.addView(title);
-        root.addView(text("v" + versionName() + "　把照片原檔（含拍攝位置）傳給同一個 Wi-Fi 裡的手機", 14, false));
+        root.addView(text("原檔傳", 28, true, 0xFF1B1D24));
+        root.addView(text("把這支手機的照片「連同拍攝位置」傳給旁邊的手機。接收的手機不用裝 App。　v"
+                + versionName(), 14, false, 0xFF6B7080));
 
-        permText = text("", 16, false);
-        permText.setPadding(0, dp(20), 0, dp(8));
-        root.addView(permText);
+        statusBox = new LinearLayout(this);
+        statusBox.setOrientation(LinearLayout.VERTICAL);
+        statusBox.setPadding(0, dp(16), 0, 0);
+        root.addView(statusBox);
 
-        Button permBtn = new Button(this);
-        permBtn.setText("重新授權／開啟 App 權限設定");
-        permBtn.setOnClickListener(v -> {
-            if (!hasMedia() || !hasLocation()) {
-                requestMediaPermission();
-            }
-            if (hasMedia() && hasLocation()) {
-                Toast.makeText(this, "權限都已允許", Toast.LENGTH_SHORT).show();
-            } else {
-                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", getPackageName(), null));
-                startActivity(i);
-            }
-        });
-        root.addView(permBtn);
-
-        TextView how = text("\n接收端手機：連上同一個 Wi-Fi（或連上這支手機的熱點），用瀏覽器打開下面的網址：", 16, false);
-        root.addView(how);
-
-        urlBox = new LinearLayout(this);
-        urlBox.setOrientation(LinearLayout.VERTICAL);
-        root.addView(urlBox);
-
-        Button refreshBtn = new Button(this);
-        refreshBtn.setText("重新整理網址");
-        refreshBtn.setOnClickListener(v -> refresh());
-        root.addView(refreshBtn);
-
-        root.addView(text("\n提示：\n• 傳送期間請讓這個畫面保持開著，不要切到背景。\n"
-                + "• 飯店、咖啡廳 Wi-Fi 常會擋手機互連：改成這支手機開熱點、接收端連上熱點。\n"
-                + "• 網址最後的 k= 是這次的通行碼，只有拿到網址的人能看到照片；關掉 App 就失效。", 14, false));
+        shareBox = new LinearLayout(this);
+        shareBox.setOrientation(LinearLayout.VERTICAL);
+        shareBox.setPadding(0, dp(16), 0, 0);
+        root.addView(shareBox);
 
         setContentView(scroll);
     }
 
     private void refresh() {
-        if (permText == null) return;
-        String media = hasFullMedia() ? "✅ 已允許（全部照片）"
-                : hasMedia() ? "⚠️ 只允許部分照片（只能傳你選的那些）" : "❌ 未允許";
-        String loc = hasLocation() ? "✅ 已允許（會保留拍攝位置）"
-                : "❌ 未允許：傳出去的照片會被系統刪掉位置！";
-        permText.setText("讀取照片：" + media + "\n讀取照片位置：" + loc);
+        if (statusBox == null) return;
+        maybeRequestLocation();
+        statusBox.removeAllViews();
+        shareBox.removeAllViews();
 
-        if (hasMedia() && server == null) {
+        boolean full = hasFullMedia(), partial = hasPartialMedia(), loc = hasLocation();
+
+        // --- step 1: permissions ---
+        if (full && loc) {
+            statusBox.addView(card("✅ 準備好了", "可以讀取所有照片，傳出去會保留拍攝位置。", C_OK, C_OK_BG, null, null));
+        } else if (partial) {
+            statusBox.addView(card("⚠️ 你只允許了部分照片",
+                    "這個模式下 Android 會刪掉照片的位置，而且只能傳你當時勾選的幾張。\n\n"
+                            + "請按下方按鈕 → 權限 →「照片和影片」→ 選「全部允許」，再回到這裡。",
+                    C_WARN, C_WARN_BG, "去改成「全部允許」", v -> openAppSettings()));
+        } else if (full) {
+            statusBox.addView(card("❌ 還沒允許讀取照片位置",
+                    "不允許的話，傳出去的照片會被系統刪掉位置。\n\n"
+                            + "請按下方按鈕 → 權限 →「照片和影片」或「媒體位置」→ 允許，再回到這裡。",
+                    C_BAD, C_BAD_BG, "去開啟權限", v -> {
+                        askedLocationOnce = false;
+                        if (shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+                            maybeRequestLocation();
+                        } else {
+                            openAppSettings();
+                        }
+                    }));
+        } else {
+            statusBox.addView(card("❌ 還沒允許讀取照片",
+                    "請按下方按鈕，系統問你時選「全部允許」（不要選「選取照片」）。",
+                    C_BAD, C_BAD_BG, "允許讀取照片", v -> {
+                        if (shouldShowRequestPermissionRationale(mediaPermissions()[0])) {
+                            requestMediaPermission();
+                        } else {
+                            openAppSettings();
+                        }
+                    }));
+            return;
+        }
+
+        // --- step 2: server + QR ---
+        if (server == null) {
             try {
                 server = new PhotoServer(this, token);
                 server.start();
             } catch (Exception e) {
-                Toast.makeText(this, "伺服器啟動失敗：" + e.getMessage(), Toast.LENGTH_LONG).show();
+                shareBox.addView(card("❌ 無法啟動", e.getMessage(), C_BAD, C_BAD_BG, null, null));
+                return;
             }
         }
 
-        urlBox.removeAllViews();
-        if (server == null) {
-            urlBox.addView(text("（先允許讀取照片，伺服器才會啟動）", 16, false));
-            return;
-        }
         List<String[]> addrs = localAddresses();
         if (addrs.isEmpty()) {
-            urlBox.addView(text("找不到網路位址：請先連上 Wi-Fi 或打開熱點，再按「重新整理網址」。", 16, false));
+            shareBox.addView(card("📶 還沒有網路",
+                    "請先連上 Wi-Fi，或打開這支手機的「個人熱點」，然後按「重新整理」。",
+                    C_WARN, C_WARN_BG, "重新整理", v -> refresh()));
+            return;
         }
-        for (String[] a : addrs) {
-            String url = "http://" + a[1] + ":" + server.getPort() + "/?k=" + token;
-            TextView label = text(a[0], 13, false);
-            label.setPadding(0, dp(10), 0, 0);
-            urlBox.addView(label);
-            TextView u = text(url, 20, true);
-            u.setTextIsSelectable(true);
-            u.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            u.setOnClickListener(v -> copy(url));
-            urlBox.addView(u);
+        if (addrIndex >= addrs.size()) addrIndex = 0;
+        String[] a = addrs.get(addrIndex);
+        String url = "http://" + a[1] + ":" + server.getPort() + "/?k=" + token;
+
+        LinearLayout c = panel(Color.WHITE);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView h = text("用要接收照片的手機掃這個 QR Code", 18, true, 0xFF1B1D24);
+        h.setGravity(Gravity.CENTER);
+        c.addView(h);
+        TextView sub = text("（用相機 App 掃，掃到後點開連結）", 14, false, 0xFF6B7080);
+        sub.setGravity(Gravity.CENTER);
+        c.addView(sub);
+
+        ImageView qr = new ImageView(this);
+        Bitmap bm = qrBitmap(url, dp(260));
+        if (bm != null) qr.setImageBitmap(bm);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(260), dp(260));
+        lp.topMargin = dp(12);
+        lp.bottomMargin = dp(12);
+        c.addView(qr, lp);
+
+        TextView net = text("目前網路：" + a[0], 14, true, C_ACC);
+        net.setGravity(Gravity.CENTER);
+        c.addView(net);
+        TextView netHint = text(a[2], 13, false, 0xFF6B7080);
+        netHint.setGravity(Gravity.CENTER);
+        c.addView(netHint);
+
+        TextView u = text(url, 13, false, 0xFF6B7080);
+        u.setTypeface(Typeface.MONOSPACE);
+        u.setGravity(Gravity.CENTER);
+        u.setPadding(0, dp(8), 0, 0);
+        u.setOnClickListener(v -> copy(url));
+        c.addView(u);
+        TextView copyHint = text("（點網址可複製）", 12, false, 0xFF9AA0AE);
+        copyHint.setGravity(Gravity.CENTER);
+        c.addView(copyHint);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER);
+        row.setPadding(0, dp(10), 0, 0);
+        if (addrs.size() > 1) {
+            row.addView(button("掃不到？換一個網路（" + (addrIndex + 1) + "/" + addrs.size() + "）", false, v -> {
+                addrIndex = (addrIndex + 1) % addrs.size();
+                refresh();
+            }));
         }
-        if (!addrs.isEmpty()) urlBox.addView(text("（點網址可複製）", 12, false));
+        row.addView(button("重新整理", false, v -> refresh()));
+        c.addView(row);
+        shareBox.addView(c);
+
+        // --- step 3: plain instructions ---
+        LinearLayout tips = panel(Color.WHITE);
+        tips.addView(text("怎麼用", 16, true, 0xFF1B1D24));
+        tips.addView(text(
+                "1. 兩支手機連同一個 Wi-Fi；或這支開「個人熱點」，另一支連上它\n"
+                        + "2. 另一支手機掃上面的 QR Code\n"
+                        + "3. 在打開的網頁上點選照片 →「逐張下載」\n"
+                        + "4. 照片左下角 📍 = 有位置；⚠ = 這張拍的時候就沒記錄位置\n\n"
+                        + "• 傳的時候請讓這個畫面開著\n"
+                        + "• 掃到卻打不開網頁：多半是 Wi-Fi 擋住手機互連，改用熱點\n"
+                        + "• 關掉 App 後這個 QR Code 就失效，別人拿到也看不到照片",
+                14, false, 0xFF3A3F4B));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = dp(14);
+        shareBox.addView(tips, tlp);
+    }
+
+    // ---------- helpers ----------
+
+    private Bitmap qrBitmap(String content, int size) {
+        try {
+            Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
+            hints.put(EncodeHintType.MARGIN, 1);
+            BitMatrix m = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints);
+            int w = m.getWidth(), hgt = m.getHeight();
+            int[] px = new int[w * hgt];
+            for (int y = 0; y < hgt; y++)
+                for (int x = 0; x < w; x++)
+                    px[y * w + x] = m.get(x, y) ? Color.BLACK : Color.WHITE;
+            return Bitmap.createBitmap(px, w, hgt, Bitmap.Config.ARGB_8888);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private LinearLayout card(String title, String body, int fg, int bg, String btn, View.OnClickListener l) {
+        LinearLayout c = panel(bg);
+        c.addView(text(title, 18, true, fg));
+        TextView b = text(body, 15, false, 0xFF3A3F4B);
+        b.setPadding(0, dp(6), 0, 0);
+        c.addView(b);
+        if (btn != null) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(12);
+            c.addView(button(btn, true, l), lp);
+        }
+        return c;
+    }
+
+    private LinearLayout panel(int bg) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bg);
+        d.setCornerRadius(dp(16));
+        c.setBackground(d);
+        return c;
+    }
+
+    private Button button(String s, boolean primary, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTextColor(primary ? Color.WHITE : 0xFF1B1D24);
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(primary ? C_ACC : 0xFFE7EBF7);
+        d.setCornerRadius(dp(24));
+        b.setBackground(d);
+        b.setPadding(dp(16), dp(8), dp(16), dp(8));
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        return b;
     }
 
     private void copy(String s) {
@@ -217,29 +361,33 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "已複製網址", Toast.LENGTH_SHORT).show();
     }
 
-    /** Returns [label, ipv4] for every usable non-loopback interface. Wi-Fi first. */
+    /** [label, ipv4, hint]. Wi-Fi first, then hotspot; VPN / cellular / virtual links skipped. */
     private List<String[]> localAddresses() {
-        List<String[]> out = new ArrayList<>();
+        List<String[]> wifi = new ArrayList<>(), hotspot = new ArrayList<>(), other = new ArrayList<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
-                String name = ni.getName();
-                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("dummy")
-                        || name.startsWith("tun") || name.startsWith("p2p")) continue;
+                String n = ni.getName();
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("dummy")
+                        || n.startsWith("tun") || n.startsWith("p2p") || n.startsWith("vgate")
+                        || n.startsWith("ipsec") || n.startsWith("v4-") || n.startsWith("clat")) continue;
                 for (InetAddress ia : Collections.list(ni.getInetAddresses())) {
-                    if (ia instanceof Inet4Address && !ia.isLoopbackAddress()) {
-                        String label;
-                        if (name.equals("wlan0")) label = "Wi-Fi（" + name + "）";
-                        else if (name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("wlan"))
-                            label = "熱點（" + name + "）";
-                        else label = name;
-                        String[] row = {label, ia.getHostAddress()};
-                        if (name.equals("wlan0")) out.add(0, row); else out.add(row);
+                    if (!(ia instanceof Inet4Address) || ia.isLoopbackAddress()) continue;
+                    String ip = ia.getHostAddress();
+                    if (n.equals("wlan0")) {
+                        wifi.add(new String[]{"Wi-Fi", ip, "另一支手機要連同一個 Wi-Fi"});
+                    } else if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("wlan")) {
+                        hotspot.add(new String[]{"這支手機的熱點", ip, "另一支手機要連上這支手機的熱點"});
+                    } else {
+                        other.add(new String[]{n, ip, "其他網路"});
                     }
                 }
             }
         } catch (Exception ignored) {
         }
+        List<String[]> out = new ArrayList<>(wifi);
+        out.addAll(hotspot);
+        out.addAll(other);
         return out;
     }
 
@@ -251,7 +399,7 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    String versionName() {
+    private String versionName() {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Exception e) {
@@ -259,11 +407,12 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView text(String s, int sp, boolean bold) {
+    private TextView text(String s, int sp, boolean bold, int color) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setGravity(Gravity.START);
+        t.setTextColor(color);
+        t.setLineSpacing(0, 1.15f);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
