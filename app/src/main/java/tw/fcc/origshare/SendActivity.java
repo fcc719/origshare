@@ -245,6 +245,9 @@ public class SendActivity extends Activity {
 
         // --- step 2: sender chooses photos ---
         int n = ShareState.size();
+        // Keep serving in the background (foreground service) while something is shared.
+        if (n > 0 && !TransferService.sending) TransferService.startSending(this);
+        else if (n == 0 && TransferService.sending) TransferService.stopSending(this);
         View.OnClickListener pick = v -> startActivity(new Intent(this, PickerActivity.class));
         if (n == 0) {
             shareBox.addView(card("① 選擇要分享的照片／影片",
@@ -252,9 +255,19 @@ public class SendActivity extends Activity {
                             + "也可以在手機原本的相簿裡選好照片／影片 → 分享 →「原檔傳（保留位置）」。",
                     C_ACC, 0xFFE9EEFB, "選擇照片", pick));
         } else {
-            shareBox.addView(card("① 已選 " + n + " 張照片",
-                    "對方只看得到這 " + n + " 張。改選之後，對方的網頁會自動更新。",
+            shareBox.addView(card("① 已選 " + n + " 個檔案，分享中",
+                    "對方只看得到這 " + n + " 個。改選之後，對方的畫面會自動更新。\n\n"
+                            + "可以跳出畫面或關掉螢幕，會在背景繼續分享（通知列顯示「分享中」）。",
                     C_OK, C_OK_BG, "重新選擇", pick));
+            Button stop = button("⏹　停止分享", false, v -> {
+                ShareState.set(new java.util.ArrayList<>());
+                TransferService.stopSending(this);
+                Toast.makeText(this, "已停止分享，對方再也拿不到這些檔案", Toast.LENGTH_SHORT).show();
+                refresh();
+            });
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+            slp.topMargin = dp(8);
+            shareBox.addView(stop, slp);
         }
         View gap = new View(this);
         shareBox.addView(gap, new LinearLayout.LayoutParams(1, dp(14)));
@@ -332,9 +345,9 @@ public class SendActivity extends Activity {
                         + "3. 另一支手機打開「原檔傳」→ 接收照片 → 掃上面的 QR Code\n"
                         + "4. 照片左下角 📍 = 有位置；⚠ = 拍的時候就沒記錄位置\n\n"
                         + "• 本 App 只在你們兩支手機之間直接傳，不會上傳到任何網路伺服器\n"
-                        + "• 傳的時候請讓這個畫面開著\n"
+                        + "• 分享會在背景持續（跳出畫面、關螢幕都可以），不用時按「停止分享」\n"
                         + "• 掃到卻打不開網頁：多半是 Wi-Fi 擋住手機互連，改用熱點\n"
-                        + "• 關掉 App 後這個 QR Code 就失效，別人拿到也看不到照片",
+                        + "• 按「停止分享」後這個 QR Code 就失效，別人拿到也看不到照片",
                 14, false, 0xFF3A3F4B));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -383,6 +396,8 @@ public class SendActivity extends Activity {
     }
 
     private void revokeAndExit() {
+        ShareState.set(new java.util.ArrayList<>());
+        TransferService.stopSending(this);
         if (Build.VERSION.SDK_INT >= 33) {
             java.util.List<String> perms = new java.util.ArrayList<>();
             perms.add(Manifest.permission.READ_MEDIA_IMAGES);

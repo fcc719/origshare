@@ -250,6 +250,8 @@ public class PhotoServer extends Thread {
             writeHead(out, 200, it.mime, p.getStatSize(), disposition(downloadName(it.name)));
             copy(in, out);
             out.flush();
+            ShareState.servedOne();
+            TransferService.refresh();
         }
     }
 

@@ -11,8 +11,10 @@ final class ShareState {
 
     private static final Set<Long> selected = new LinkedHashSet<>();
     private static int version = 0;
+    private static int served = 0;
 
     static synchronized void set(List<Long> ids) {
+        served = 0;
         selected.clear();
         selected.addAll(ids);
         version++;
@@ -25,6 +27,11 @@ final class ShareState {
     static synchronized List<Long> list() {
         return new ArrayList<>(selected);
     }
+
+    /** Completed file downloads since the selection was made (for the notification). */
+    static synchronized void servedOne() { served++; }
+
+    static synchronized int served() { return served; }
 
     static synchronized int size() {
         return selected.size();

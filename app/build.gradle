@@ -10,8 +10,8 @@ android {
         applicationId 'tw.fcc.origshare'
         minSdk 29          // Android 10: ACCESS_MEDIA_LOCATION + setRequireOriginal
         targetSdk 35
-        versionCode 11
-        versionName '1.9.0'
+        versionCode 12
+        versionName '1.10.0'
     }
 
     // Release key lives only in CI: decrypted from signing/release.p12.enc with the repo secret

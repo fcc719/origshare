@@ -45,7 +45,14 @@ public class MainActivity extends Activity {
         sv.addView(root);
         setContentView(sv);
         Bars.fit(sv);
-        Updater.check(this, false);   // quiet: only speaks up when a newer version exists
+        Updater.check(this, false);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && !getSharedPreferences("ui", MODE_PRIVATE).getBoolean("asked_notif", false)) {
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("asked_notif", true).apply();
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 9);
+        }   // quiet: only speaks up when a newer version exists
     }
 
     private LinearLayout.LayoutParams lp(int top) {

@@ -76,7 +76,7 @@ public class ReceiveActivity extends Activity {
     private static final int C_ACC = 0xFF2F5BD3, C_OK = 0xFF1E7F4E, C_BAD = 0xFFB42318;
 
     private static class Photo {
-        long id; String name; long taken, duration;
+        long id, size; String name; long taken, duration;
         String mime = "image/jpeg";
         boolean video;
         int gps = -2;          // -2 unknown, 1 yes, 0 no
@@ -117,6 +117,7 @@ public class ReceiveActivity extends Activity {
             @Override protected int sizeOf(Long k, Bitmap v) { return v.getByteCount() / 1024; }
         };
         buildUi();
+        if (!TransferService.receiving) saver.execute(this::cleanupPending);
         Uri data = getIntent().getData();
         if (data != null) connect(data.toString());
     }
@@ -131,7 +132,7 @@ public class ReceiveActivity extends Activity {
     protected void onDestroy() {
         alive = false;
         pool.shutdownNow();
-        saver.shutdownNow();
+        if (!busy) saver.shutdownNow();   // a running save keeps going in the background (TransferService)
         super.onDestroy();
     }
 
@@ -426,6 +427,7 @@ public class ReceiveActivity extends Activity {
                             p.id = o.optLong("id");
                             p.name = o.optString("name");
                             p.taken = o.optLong("taken");
+                            p.size = o.optLong("size");
                             p.video = o.optBoolean("video");
                             p.duration = o.optLong("duration");
                             p.mime = o.optString("mime", p.video ? "video/mp4" : "image/jpeg");
@@ -482,8 +484,9 @@ public class ReceiveActivity extends Activity {
         busy = true;
         updateBar();
         viewBtn.setVisibility(View.GONE);
+        TransferService.startReceiving(this, todo.size());
         saver.execute(() -> {
-            int ok = 0, bad = 0, withGps = 0;
+            int ok = 0, bad = 0, withGps = 0, skipped = 0;
             for (int i = 0; i < todo.size(); i++) {
                 Photo p = todo.get(i);
                 final int n = i + 1;
@@ -492,8 +495,15 @@ public class ReceiveActivity extends Activity {
                     msg.setText("儲存中 " + n + " / " + todo.size() + "：" + p.name);
                     adapter.notifyDataSetChanged();
                 });
+                TransferService.receiveProgress(p.name, i, todo.size());
                 try {
-                    boolean gps = saveOne(p, n, todo.size());
+                    boolean gps;
+                    if (existsInAlbum(p)) {          // already saved earlier (e.g. before an interruption)
+                        skipped++;
+                        gps = p.gps == 1;
+                    } else {
+                        gps = saveOne(p, n, todo.size());
+                    }
                     markReceived(p.id);
                     try {
                         Map<String, String> ack = id(p.id);
@@ -509,12 +519,36 @@ public class ReceiveActivity extends Activity {
                     ui.post(() -> p.state = "err");
                 }
             }
-            final int fOk = ok, fBad = bad, fGps = withGps;
+            // Whole batch, not just this run: how many of everything shared are here, and with location?
+            List<Photo> batch = new ArrayList<>(photos);
+            int have = 0, located = 0;
+            List<String> noLoc = new ArrayList<>();
+            for (Photo p : batch) {
+                if (!isReceived(p.id)) continue;
+                have++;
+                int g = p.gps;
+                if (g < 0) {
+                    try { g = new JSONObject(getText("/api/gps", id(p.id))).optBoolean("has") ? 1 : 0; }
+                    catch (Exception e) { g = -1; }
+                    final int fg = g;
+                    ui.post(() -> p.gps = fg);
+                }
+                if (g == 1) located++; else if (g == 0) noLoc.add(p.name);
+            }
+            final int fOk = ok, fBad = bad, fSkip = skipped;
+            final String total = "這批共 " + batch.size() + " 個：已收 " + have + " / " + batch.size()
+                    + "，其中 " + located + " 個有拍攝位置";
+            final String noLocText = noLoc.isEmpty() ? "" : "\n沒有位置的：" + String.join("、",
+                    noLoc.size() > 5 ? noLoc.subList(0, 5) : noLoc) + (noLoc.size() > 5 ? " 等 " + noLoc.size() + " 個" : "")
+                    + "（拍攝時就沒記錄位置）";
+            TransferService.finishReceiving(this, (fBad > 0 ? "失敗 " + fBad + " 個。" : "") + total);
             ui.post(() -> {
                 busy = false;
                 version = -1;
-                msg.setText("完成：成功存入 " + fOk + " 張（其中 " + fGps + " 張有拍攝位置）"
-                        + (fBad > 0 ? "，失敗 " + fBad + " 張（仍保持勾選，可以再按一次）" : "")
+                msg.setText("這次存入 " + (fOk - fSkip) + " 個"
+                        + (fSkip > 0 ? "（另有 " + fSkip + " 個先前已存過，略過）" : "")
+                        + (fBad > 0 ? "，失敗 " + fBad + " 個（仍保持勾選，可以再按一次）" : "")
+                        + "\n" + total + noLocText
                         + "\n位置：相簿 →「" + ALBUM + "」");
                 msg.setTextColor(fBad > 0 ? C_BAD : C_OK);
                 viewBtn.setVisibility(fOk > 0 ? View.VISIBLE : View.GONE);
@@ -585,6 +619,42 @@ public class ReceiveActivity extends Activity {
         }
     }
 
+    /** Same name and size already in Pictures/原檔傳 → don't save a second copy. */
+    private boolean existsInAlbum(Photo p) {
+        if (p.size <= 0) return false;
+        try (android.database.Cursor c = getContentResolver().query(Media.FILES,
+                new String[]{MediaStore.MediaColumns._ID},
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.SIZE + "=? AND "
+                        + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
+                new String[]{p.name, String.valueOf(p.size), Environment.DIRECTORY_PICTURES + "/" + ALBUM + "%"},
+                null)) {
+            return c != null && c.moveToFirst();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Half-written files left by an interrupted transfer (still marked pending) are removed. */
+    private void cleanupPending() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return;
+        try {
+            Bundle q = new Bundle();
+            q.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?");
+            q.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    new String[]{Environment.DIRECTORY_PICTURES + "/" + ALBUM + "%"});
+            q.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY);
+            long cutoff = System.currentTimeMillis() / 1000 - 120;
+            List<Uri> stale = new ArrayList<>();
+            try (android.database.Cursor c = getContentResolver().query(Media.FILES,
+                    new String[]{MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED}, q, null)) {
+                while (c != null && c.moveToNext()) {
+                    if (c.getLong(1) < cutoff) stale.add(android.content.ContentUris.withAppendedId(Media.FILES, c.getLong(0)));
+                }
+            }
+            for (Uri u : stale) try { getContentResolver().delete(u, null, null); } catch (Exception ignored) { }
+        } catch (Exception ignored) { }
+    }
+
     private Uri insertPending(ContentResolver cr, Photo p, String mime) throws Exception {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, p.name);
@@ -617,6 +687,7 @@ public class ReceiveActivity extends Activity {
             last = now;
             String pct = expect > 0 ? "　" + (got * 100 / expect) + "%（" + mb(got) + " / " + mb(expect) + "）" : "　" + mb(got);
             ui.post(() -> msg.setText("儲存中 " + n + " / " + total + "：" + p.name + pct));
+            TransferService.receiveProgress(p.name + pct, n - 1, total);
         }
     }
 
