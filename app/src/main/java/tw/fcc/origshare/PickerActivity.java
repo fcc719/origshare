@@ -127,6 +127,11 @@ public class PickerActivity extends Activity {
         setContentView(root);
         Bars.fit(root);
 
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.READ_MEDIA_VIDEO}, 1);
+        }
         loadIds();
         update();
     }
@@ -135,6 +140,23 @@ public class PickerActivity extends Activity {
     protected void onDestroy() {
         pool.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (checkSelfPermission(android.Manifest.permission.READ_MEDIA_VIDEO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            ids.clear();
+            items.clear();
+            loadIds();            // now includes videos
+            adapter.notifyDataSetChanged();
+            update();
+        } else {
+            android.widget.Toast.makeText(this,
+                    "沒有允許「影片」權限，所以只會列出照片。可到 設定 → 權限 →「照片和影片」改成全部允許。",
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void loadIds() {

@@ -114,6 +114,17 @@ public class SendActivity extends Activity {
         }
     }
 
+    private boolean askedVideoOnce = false;
+
+    /** Users who granted photos before v1.7.0 never got asked for videos: ask once now. */
+    private void maybeRequestVideo() {
+        if (Build.VERSION.SDK_INT >= 33 && hasFullMedia() && !askedVideoOnce
+                && !granted(Manifest.permission.READ_MEDIA_VIDEO)) {
+            askedVideoOnce = true;
+            requestPermissions(new String[]{Manifest.permission.READ_MEDIA_VIDEO}, 3);
+        }
+    }
+
     /** Android only grants media-location once full photo access is granted. */
     private void maybeRequestLocation() {
         if (hasFullMedia() && !hasLocation() && !askedLocationOnce) {
@@ -173,6 +184,7 @@ public class SendActivity extends Activity {
 
     private void refreshMain() {
         maybeRequestLocation();
+        maybeRequestVideo();
         statusBox.removeAllViews();
         shareBox.removeAllViews();
 
