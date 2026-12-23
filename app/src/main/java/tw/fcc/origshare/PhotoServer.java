@@ -126,6 +126,7 @@ public class PhotoServer extends Thread {
                 case "/api/info": send(out, 200, "application/json", bytes(info())); break;
                 case "/api/list": send(out, 200, "application/json", bytes(list())); break;
                 case "/api/gps":
+                case "/api/ack":
                 case "/thumb":
                 case "/file": {
                     long id = longParam(req, "id");
@@ -134,6 +135,12 @@ public class PhotoServer extends Thread {
                         break;
                     }
                     if (path.equals("/api/gps")) send(out, 200, "application/json", bytes(gps(id)));
+                    else if (path.equals("/api/ack")) {
+                        // Sent by the receiver APP only after the file is saved and verified.
+                        History.markSent(ctx, id);
+                        ShareState.bump();
+                        send(out, 200, "application/json", bytes("{\"ok\":true}"));
+                    }
                     else if (path.equals("/thumb")) thumb(out, id);
                     else file(out, id);
                     break;
@@ -231,6 +238,7 @@ public class PhotoServer extends Thread {
         o.put("location", hasLocationPermission());
         o.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
         o.put("prefix", downloadName(""));
+        o.put("sid", Ids.senderId(ctx));
         return o.toString();
     }
 
@@ -353,8 +361,6 @@ public class PhotoServer extends Thread {
                     disposition(downloadName(it.name)) + "X-OrigShare-Original: " + orig[0] + "\r\n");
             copy(in, out);
             out.flush();
-            History.markSent(ctx, id);   // reached only when every byte was written
-            ShareState.bump();
         }
     }
 
@@ -368,7 +374,6 @@ public class PhotoServer extends Thread {
         ZipOutputStream z = new ZipOutputStream(out);
         z.setLevel(Deflater.NO_COMPRESSION); // photos don't compress; keep it fast
         Set<String> used = new HashSet<>();
-        java.util.List<Long> delivered = new java.util.ArrayList<>();
         for (String s : ids.split(",")) {
             long id;
             try { id = Long.parseLong(s.trim()); } catch (Exception e) { continue; }
@@ -393,12 +398,10 @@ public class PhotoServer extends Thread {
                 copy(in, z);
                 z.closeEntry();
             }
-            delivered.add(id);
         }
         z.finish();
         out.flush();
-        for (long id : delivered) History.markSent(ctx, id);
-        ShareState.bump();
+
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {
