@@ -133,7 +133,8 @@ public class PhotoServer extends Thread {
                         ShareState.bump();
                         send(out, 200, "application/json", bytes("{\"ok\":true}"));
                     } else if (path.equals("/thumb")) {
-                        thumb(out, it);
+                        long sz = longParam(req, "size");
+                        thumb(out, it, sz < 160 ? 320 : (int) Math.min(sz, 1080));
                     } else {
                         file(out, it);
                     }
@@ -219,9 +220,9 @@ public class PhotoServer extends Thread {
         return o.toString();
     }
 
-    private void thumb(OutputStream out, Media.Item it) throws IOException {
+    private void thumb(OutputStream out, Media.Item it, int px) throws IOException {
         try {
-            Bitmap bm = ctx.getContentResolver().loadThumbnail(it.uri(), new Size(320, 320), null);
+            Bitmap bm = ctx.getContentResolver().loadThumbnail(it.uri(), new Size(px, px), null);
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             bm.compress(Bitmap.CompressFormat.JPEG, 80, b);
             send(out, 200, "image/jpeg", b.toByteArray());

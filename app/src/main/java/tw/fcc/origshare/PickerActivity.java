@@ -39,6 +39,7 @@ public class PickerActivity extends Activity {
 
     private final List<Long> ids = new ArrayList<>();
     private final List<Media.Item> items = new ArrayList<>();
+    private GridView grid;
     private final java.util.Map<Long, Integer> gpsState = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<Long> chosen = new LinkedHashSet<>();
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
@@ -103,17 +104,27 @@ public class PickerActivity extends Activity {
         bar.addView(doneBtn);
         root.addView(bar);
 
-        GridView grid = new GridView(this);
-        grid.setNumColumns(4);
+        grid = new GridView(this);
+        grid.setNumColumns(GridZoom.columns(this, "picker_cols", 4));
         grid.setHorizontalSpacing(dp(2));
         grid.setVerticalSpacing(dp(2));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         adapter = new Adapter();
         grid.setAdapter(adapter);
+        GridZoom.attach(grid, "picker_cols", () -> { cache.evictAll(); adapter.notifyDataSetChanged(); });
         grid.setOnItemLongClickListener((p, v, pos, id) -> {
-            List<String> to = History.receivers(this, ids.get(pos));
-            android.widget.Toast.makeText(this, to.isEmpty() ? "還沒傳給任何人"
-                    : "已傳給：" + String.join("、", to), android.widget.Toast.LENGTH_LONG).show();
+            Media.Item it = items.get(pos);
+            List<String> to = History.receivers(this, it.id);
+            String cap = it.name + (it.video ? "　▶ " + Media.duration(it.duration) : "")
+                    + "\n" + (to.isEmpty() ? "還沒傳給任何人" : "已傳給：" + String.join("、", to));
+            GridZoom.preview(this, pool,
+                    () -> getContentResolver().loadThumbnail(it.uri(), new Size(1080, 1080), null),
+                    cap, "用相簿開啟", () -> {
+                        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                        i.setDataAndType(it.uri(), it.video ? "video/*" : "image/*");
+                        i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try { startActivity(i); } catch (Exception ignored) { }
+                    });
             return true;
         });
         grid.setOnItemClickListener((p, v, pos, id) -> {
@@ -168,7 +179,7 @@ public class PickerActivity extends Activity {
     }
 
     private void update() {
-        countText.setText("已選 " + chosen.size() + " 張（對方只看得到這些）\n📍有位置　⚠無位置　已傳＝誰收過（長按照片看名單）");
+        countText.setText("已選 " + chosen.size() + " 張（對方只看得到這些）\n📍有位置　⚠無位置　已傳＝誰收過\n兩指縮放可調整大小，長按照片可放大預覽");
         doneBtn.setText(chosen.isEmpty() ? "完成" : "分享 " + chosen.size() + " 張");
     }
 
@@ -220,7 +231,8 @@ public class PickerActivity extends Activity {
             if (bm == null) {
                 pool.execute(() -> {
                     try {
-                        Bitmap b = getContentResolver().loadThumbnail(item.uri(), new Size(240, 240), null);
+                        int px = GridZoom.thumbPx(PickerActivity.this, grid.getNumColumns());
+                        Bitmap b = getContentResolver().loadThumbnail(item.uri(), new Size(px, px), null);
                         cache.put(id, b);
                         ui.post(() -> {
                             Object tag = img.getTag(R_ID);

@@ -42,6 +42,15 @@ import java.util.Map;
 
 public class SendActivity extends Activity {
 
+    static final String EXTRA_FROM_SHARE = "from_share";
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        refresh();   // shared from the gallery while this screen was open
+    }
+
     private static final int REQ_MEDIA = 1;
     private static final int REQ_LOCATION = 2;
 
@@ -239,7 +248,8 @@ public class SendActivity extends Activity {
         View.OnClickListener pick = v -> startActivity(new Intent(this, PickerActivity.class));
         if (n == 0) {
             shareBox.addView(card("① 選擇要分享的照片／影片",
-                    "對方只看得到你在這裡勾選的照片，其他照片完全看不到。",
+                    "對方只看得到你勾選的照片，其他照片完全看不到。\n\n"
+                            + "也可以在手機原本的相簿裡選好照片／影片 → 分享 →「原檔傳（保留位置）」。",
                     C_ACC, 0xFFE9EEFB, "選擇照片", pick));
         } else {
             shareBox.addView(card("① 已選 " + n + " 張照片",

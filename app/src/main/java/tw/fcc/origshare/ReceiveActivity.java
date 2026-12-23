@@ -212,18 +212,28 @@ public class ReceiveActivity extends Activity {
         manual.setOnClickListener(v -> manualDialog());
         connectBox.addView(manual, full(8));
 
-        connectBox.addView(text("其他方法：用手機內建的相機 App 掃對方的 QR Code，會打開一個網頁，"
+        connectBox.addView(text("收到照片列表後：兩指縮放可調整大小，長按照片可放大預覽。\n\n"
+                + "其他方法：用手機內建的相機 App 掃對方的 QR Code，會打開一個網頁，"
                 + "按網頁上的「用原檔傳 App 接收」就會回到這裡。", 13, false, 0xFF6B7080), full(12));
         root.addView(connectBox);
 
         grid = new GridView(this);
-        grid.setNumColumns(3);
+        grid.setNumColumns(GridZoom.columns(this, "receive_cols", 3));
         grid.setHorizontalSpacing(dp(3));
         grid.setVerticalSpacing(dp(3));
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setVisibility(View.GONE);
         adapter = new Adapter();
         grid.setAdapter(adapter);
+        GridZoom.attach(grid, "receive_cols", () -> { thumbs.evictAll(); adapter.notifyDataSetChanged(); });
+        grid.setOnItemLongClickListener((par, v, pos, id) -> {
+            Photo ph = photos.get(pos);
+            String cap = ph.name + (ph.video ? "　▶ " + Media.duration(ph.duration) : "")
+                    + (ph.gps == 1 ? "　📍有位置" : ph.gps == 0 ? "　⚠無位置" : "")
+                    + (isReceived(ph.id) ? "\n✓ 這支手機已經收過" : "");
+            GridZoom.preview(this, pool, () -> fetchThumb(ph.id, 1080), cap, null, null);
+            return true;
+        });
         grid.setOnItemClickListener((p, v, pos, id) -> {
             if (busy) return;
             long pid = photos.get(pos).id;
@@ -627,6 +637,14 @@ public class ReceiveActivity extends Activity {
         }
     }
 
+    private Bitmap fetchThumb(long pid, int px) throws Exception {
+        Map<String, String> m = id(pid);
+        m.put("size", String.valueOf(px));
+        HttpURLConnection c = open("/thumb", m);
+        try (InputStream in = c.getInputStream()) { return BitmapFactory.decodeStream(in); }
+        finally { c.disconnect(); }
+    }
+
     // ---------- local "already received" record ----------
 
     private SharedPreferences prefs() {
@@ -683,10 +701,7 @@ public class ReceiveActivity extends Activity {
             if (bm == null && base != null) {
                 pool.execute(() -> {
                     try {
-                        HttpURLConnection c = open("/thumb", id(p.id));
-                        Bitmap b;
-                        try (InputStream in = c.getInputStream()) { b = BitmapFactory.decodeStream(in); }
-                        finally { c.disconnect(); }
+                        Bitmap b = fetchThumb(p.id, GridZoom.thumbPx(ReceiveActivity.this, grid.getNumColumns()));
                         if (b == null) return;
                         thumbs.put(p.id, b);
                         ui.post(() -> {

@@ -49,6 +49,8 @@ final class WebPage {
   <div class="bar">
     <button id="zip" disabled>打包成 ZIP</button>
     <button id="all">全選／全不選</button>
+    <button id="zin">放大</button>
+    <button id="zout">縮小</button>
   </div>
   <div class="note" id="msg">📍有位置　⚠無位置　✓已收＝對方已確認你用 App 收過</div>
 </header>
@@ -87,7 +89,7 @@ function render() {
     const d = document.createElement('div');
     d.className = 't' + (sel.has(it.id) ? ' sel' : '');
     const img = document.createElement('img');
-    img.loading = 'lazy'; img.src = q('/thumb', {id: it.id}); img.alt = '';
+    img.loading = 'lazy'; img.src = q('/thumb', {id: it.id, size: 640}); img.alt = '';
     const ck = document.createElement('div'); ck.className = 'ck';
     const g = document.createElement('div'); g.className = 'b g';
     const a = document.createElement('a'); a.className = 'dlb';
@@ -126,6 +128,17 @@ async function poll() {
   }
   setTimeout(poll, 3000);
 }
+
+let cols = 3;
+try { cols = +(localStorage.getItem('cols') || 3); } catch (e) {}
+function setCols(n) {
+  cols = Math.max(1, Math.min(6, n));
+  grid.style.gridTemplateColumns = 'repeat(' + cols + ',1fr)';
+  try { localStorage.setItem('cols', cols); } catch (e) {}
+}
+setCols(cols);
+document.getElementById('zin').onclick = () => setCols(cols - 1);
+document.getElementById('zout').onclick = () => setCols(cols + 1);
 
 document.getElementById('all').onclick = () => {
   const all = sel.size === items.length; sel.clear();
