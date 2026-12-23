@@ -24,7 +24,21 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build release APK
-        run: gradle :app:assembleRelease --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Publish build log on failure (branch ci-log)
+        if: failure()
+        run: |
+          git config user.name ci; git config user.email ci@users.noreply.github.com
+          cp build.log /tmp/build.log
+          git checkout --orphan ci-log
+          git rm -rfq .
+          cp /tmp/build.log build.log
+          git add build.log
+          git commit -qm "build log"
+          git push -f origin ci-log
 
       - name: Name the APK
         id: apk
