@@ -278,8 +278,8 @@ public class PhotoServer extends Thread {
         try (ParcelFileDescriptor p = pfd;
              InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p.dup())) {
             ExifInterface ex = new ExifInterface(in);
-            double[] ll = ex.getLatLong();
-            if (ll != null) {
+            float[] ll = new float[2];
+            if (ex.getLatLong(ll)) {
                 o.put("has", true);
                 o.put("lat", ll[0]);
                 o.put("lon", ll[1]);
