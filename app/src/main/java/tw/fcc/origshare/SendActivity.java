@@ -50,7 +50,7 @@ public class SendActivity extends Activity {
     private static final int C_BAD = 0xFFB42318, C_BAD_BG = 0xFFFEECEB;
     private static final int C_ACC = 0xFF2F5BD3;
 
-    private PhotoServer server;
+    private PhotoServer server;   // shared via ServerHolder
     private String token;
     private LinearLayout statusBox, shareBox;
     private int addrIndex = 0;
@@ -60,7 +60,6 @@ public class SendActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        token = newToken();
         buildUi();
         requestMediaPermission();
     }
@@ -73,7 +72,7 @@ public class SendActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (server != null) server.shutdown();
+        if (server != null) ServerHolder.release();
         super.onDestroy();
     }
 
@@ -81,10 +80,10 @@ public class SendActivity extends Activity {
 
     private String[] mediaPermissions() {
         if (Build.VERSION.SDK_INT >= 34) {
-            return new String[]{Manifest.permission.READ_MEDIA_IMAGES,
+            return new String[]{Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
                     Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED};
         } else if (Build.VERSION.SDK_INT >= 33) {
-            return new String[]{Manifest.permission.READ_MEDIA_IMAGES};
+            return new String[]{Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO};
         }
         return new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
     }
@@ -215,8 +214,8 @@ public class SendActivity extends Activity {
         // --- step 2: server + QR ---
         if (server == null) {
             try {
-                server = new PhotoServer(this, token);
-                server.start();
+                server = ServerHolder.acquire(this);
+                token = ServerHolder.token();
             } catch (Exception e) {
                 shareBox.addView(card("❌ 無法啟動", e.getMessage(), C_BAD, C_BAD_BG, null, null));
                 return;
@@ -227,7 +226,7 @@ public class SendActivity extends Activity {
         int n = ShareState.size();
         View.OnClickListener pick = v -> startActivity(new Intent(this, PickerActivity.class));
         if (n == 0) {
-            shareBox.addView(card("① 選擇要分享的照片",
+            shareBox.addView(card("① 選擇要分享的照片／影片",
                     "對方只看得到你在這裡勾選的照片，其他照片完全看不到。",
                     C_ACC, 0xFFE9EEFB, "選擇照片", pick));
         } else {
@@ -238,7 +237,7 @@ public class SendActivity extends Activity {
         View gap = new View(this);
         shareBox.addView(gap, new LinearLayout.LayoutParams(1, dp(14)));
 
-        List<String[]> addrs = localAddresses();
+        List<String[]> addrs = Net.localAddresses();
         if (addrs.isEmpty()) {
             shareBox.addView(card("📶 還沒有網路",
                     "請先連上 Wi-Fi，或打開這支手機的「個人熱點」，然後按「重新整理」。",
@@ -259,7 +258,7 @@ public class SendActivity extends Activity {
         c.addView(sub);
 
         ImageView qr = new ImageView(this);
-        Bitmap bm = qrBitmap(url, dp(260));
+        Bitmap bm = Qr.make(url, dp(260));
         if (bm != null) qr.setImageBitmap(bm);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(260), dp(260));
         lp.topMargin = dp(12);
@@ -365,11 +364,12 @@ public class SendActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) {
             java.util.List<String> perms = new java.util.ArrayList<>();
             perms.add(Manifest.permission.READ_MEDIA_IMAGES);
+            perms.add(Manifest.permission.READ_MEDIA_VIDEO);
             perms.add(Manifest.permission.ACCESS_MEDIA_LOCATION);
             if (Build.VERSION.SDK_INT >= 34) perms.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED);
             revokeSelfPermissionsOnKill(perms);
             Toast.makeText(this, "已撤銷權限，App 關閉", Toast.LENGTH_LONG).show();
-            if (server != null) server.shutdown();
+            if (server != null) { ServerHolder.release(); server = null; }
             finishAndRemoveTask();
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
                     () -> android.os.Process.killProcess(android.os.Process.myPid()), 800);
@@ -381,21 +381,6 @@ public class SendActivity extends Activity {
 
     // ---------- helpers ----------
 
-    private Bitmap qrBitmap(String content, int size) {
-        try {
-            Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
-            hints.put(EncodeHintType.MARGIN, 1);
-            BitMatrix m = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints);
-            int w = m.getWidth(), hgt = m.getHeight();
-            int[] px = new int[w * hgt];
-            for (int y = 0; y < hgt; y++)
-                for (int x = 0; x < w; x++)
-                    px[y * w + x] = m.get(x, y) ? Color.BLACK : Color.WHITE;
-            return Bitmap.createBitmap(px, w, hgt, Bitmap.Config.ARGB_8888);
-        } catch (Exception e) {
-            return null;
-        }
-    }
 
     private LinearLayout card(String title, String body, int fg, int bg, String btn, View.OnClickListener l) {
         LinearLayout c = panel(bg);
@@ -448,43 +433,7 @@ public class SendActivity extends Activity {
         Toast.makeText(this, "已複製網址", Toast.LENGTH_SHORT).show();
     }
 
-    /** [label, ipv4, hint]. Wi-Fi first, then hotspot; VPN / cellular / virtual links skipped. */
-    private List<String[]> localAddresses() {
-        List<String[]> wifi = new ArrayList<>(), hotspot = new ArrayList<>(), other = new ArrayList<>();
-        try {
-            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!ni.isUp() || ni.isLoopback()) continue;
-                String n = ni.getName();
-                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("dummy")
-                        || n.startsWith("tun") || n.startsWith("p2p") || n.startsWith("vgate")
-                        || n.startsWith("ipsec") || n.startsWith("v4-") || n.startsWith("clat")) continue;
-                for (InetAddress ia : Collections.list(ni.getInetAddresses())) {
-                    if (!(ia instanceof Inet4Address) || ia.isLoopbackAddress()) continue;
-                    String ip = ia.getHostAddress();
-                    if (n.equals("wlan0")) {
-                        wifi.add(new String[]{"Wi-Fi", ip, "另一支手機要連同一個 Wi-Fi"});
-                    } else if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("wlan")) {
-                        hotspot.add(new String[]{"這支手機的熱點", ip, "另一支手機要連上這支手機的熱點"});
-                    } else {
-                        other.add(new String[]{n, ip, "其他網路"});
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        List<String[]> out = new ArrayList<>(wifi);
-        out.addAll(hotspot);
-        out.addAll(other);
-        return out;
-    }
 
-    private String newToken() {
-        SecureRandom r = new SecureRandom();
-        String chars = "abcdefghjkmnpqrstuvwxyz23456789";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 6; i++) sb.append(chars.charAt(r.nextInt(chars.length())));
-        return sb.toString();
-    }
 
     private String versionName() {
         try {

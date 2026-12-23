@@ -38,7 +38,7 @@ public class PickerActivity extends Activity {
     private static final int C_ACC = 0xFF2F5BD3;
 
     private final List<Long> ids = new ArrayList<>();
-    private final List<String> mimes = new ArrayList<>();
+    private final List<Media.Item> items = new ArrayList<>();
     private final java.util.Map<Long, Integer> gpsState = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<Long> chosen = new LinkedHashSet<>();
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
@@ -70,7 +70,7 @@ public class PickerActivity extends Activity {
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(this);
-        t.setText("選擇要分享的照片");
+        t.setText("選擇要分享的照片／影片");
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setTextColor(0xFF1B1D24);
@@ -138,14 +138,10 @@ public class PickerActivity extends Activity {
     }
 
     private void loadIds() {
-        try (Cursor c = getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                new String[]{MediaStore.Images.Media._ID, MediaStore.Images.Media.MIME_TYPE}, null, null,
-                MediaStore.Images.Media.DATE_ADDED + " DESC")) {
-            while (c != null && c.moveToNext()) {
-                ids.add(c.getLong(0));
-                mimes.add(c.getString(1));
-            }
-        } catch (Exception ignored) { }
+        for (Media.Item it : Media.all(this, true, true)) {   // photos + videos, newest first
+            ids.add(it.id);
+            items.add(it);
+        }
         chosen.retainAll(new LinkedHashSet<>(ids));
     }
 
@@ -194,6 +190,7 @@ public class PickerActivity extends Activity {
                 cell = f;
             }
             long id = ids.get(pos);
+            Media.Item item = items.get(pos);
             ImageView img = cell.findViewWithTag("img");
             img.setTag(R_ID, id);
             Bitmap bm = cache.get(id);
@@ -201,9 +198,7 @@ public class PickerActivity extends Activity {
             if (bm == null) {
                 pool.execute(() -> {
                     try {
-                        Bitmap b = getContentResolver().loadThumbnail(
-                                ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id),
-                                new Size(240, 240), null);
+                        Bitmap b = getContentResolver().loadThumbnail(item.uri(), new Size(240, 240), null);
                         cache.put(id, b);
                         ui.post(() -> {
                             Object tag = img.getTag(R_ID);
@@ -213,7 +208,7 @@ public class PickerActivity extends Activity {
                 });
             }
             bindCheck(cell, chosen.contains(id));
-            bindBadges(cell, id, mimes.get(pos));
+            bindBadges(cell, item);
             return cell;
         }
     }
@@ -240,9 +235,12 @@ public class PickerActivity extends Activity {
         return lp;
     }
 
-    private void bindBadges(View cell, long id, String mime) {
+    private void bindBadges(View cell, Media.Item item) {
+        long id = item.id;
+        String mime = item.mime;
         TextView type = cell.findViewWithTag("type");
-        String label = mime == null ? "" : mime.contains("heic") || mime.contains("heif") ? "HEIC"
+        String label = item.video ? "▶ " + Media.duration(item.duration)
+                : mime == null ? "" : mime.contains("heic") || mime.contains("heif") ? "HEIC"
                 : mime.contains("png") ? "PNG" : mime.contains("webp") ? "WEBP"
                 : mime.contains("gif") ? "GIF" : mime.contains("dng") ? "RAW" : "";
         type.setText(label);
@@ -259,8 +257,7 @@ public class PickerActivity extends Activity {
         showGps(g, st);
         if (st == null) {
             pool.execute(() -> {
-                float[] ll = PhotoServer.readGps(PickerActivity.this, id);
-                int v = ll == null ? -1 : ll.length == 2 ? 1 : 0;
+                int v = Media.location(PickerActivity.this, item);
                 gpsState.put(id, v);
                 ui.post(() -> {
                     Object tag = g.getTag(R_GPS);

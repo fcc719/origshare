@@ -61,6 +61,7 @@ const grid = document.getElementById('grid');
 let items = [], version = -1, prefix = '原檔傳_';
 const sel = new Set(), seen = new Set(), sentByBrowser = new Set(), gpsCache = new Map();
 
+if (!/Android/i.test(navigator.userAgent)) document.getElementById('app').style.display = 'none';  // iPhone: no app
 document.getElementById('app').href =
   'intent://' + location.host + '/?k=' + K + '#Intent;scheme=origshare;package=tw.fcc.origshare;end';
 
@@ -95,6 +96,11 @@ function render() {
     a.onclick = (e) => { e.stopPropagation(); sentByBrowser.add(it.id); setTimeout(render, 300); };
     d.append(img, ck, g, a);
     if (it.sent) { const s = document.createElement('div'); s.className = 'b s ok'; s.textContent = '✓已收'; d.append(s); }
+    if (it.video) {
+      const v = document.createElement('div'); v.className = 'b'; v.style.left = '4px'; v.style.top = '4px';
+      const sec = Math.round((it.duration || 0) / 1000);
+      v.textContent = '▶ ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); d.append(v);
+    }
     gpsBadge(g, it.id);
     d.onclick = () => {
       if (sel.has(it.id)) sel.delete(it.id); else sel.add(it.id);

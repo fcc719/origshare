@@ -1,16 +1,9 @@
 package tw.fcc.origshare;
 
-import android.Manifest;
-import android.content.ContentResolver;
-import android.content.ContentUris;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.graphics.Bitmap;
-import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
 import android.util.Size;
 
 import org.json.JSONArray;
@@ -19,6 +12,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -39,13 +33,10 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * Tiny LAN HTTP server that streams ORIGINAL photo bytes.
- * Every read goes through MediaStore.setRequireOriginal(), which together with the
- * ACCESS_MEDIA_LOCATION permission stops Android from redacting the GPS EXIF tags.
+ * Tiny LAN HTTP server. Serves ORIGINAL photo/video bytes, but only the items the sender chose
+ * (ShareState), only with the session token. /app.apk (this app itself) is open to anyone on the LAN.
  */
 public class PhotoServer extends Thread {
-
-    private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
 
     private final Context ctx;
     private final String token;
@@ -94,7 +85,7 @@ public class PhotoServer extends Thread {
 
     private void handle(Socket c) {
         try (Socket s = c) {
-            s.setSoTimeout(30000);
+            s.setSoTimeout(60000);
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 64 * 1024);
             String requestLine = readLine(in);
@@ -110,40 +101,42 @@ public class PhotoServer extends Thread {
             Uri req = Uri.parse("http://x" + parts[1]);
             String path = req.getPath() == null ? "/" : req.getPath();
 
-            if (path.equals("/favicon.ico")) {
-                send(out, 404, "text/plain", bytes(""));
-                return;
-            }
+            if (path.equals("/favicon.ico")) { send(out, 404, "text/plain", bytes("")); return; }
+            if (path.equals("/app.apk")) { apk(out); return; }   // share the app itself, no token
             if (!token.equals(req.getQueryParameter("k"))) {
                 send(out, 403, "text/html; charset=utf-8",
                         bytes("<meta name=viewport content='width=device-width'><h2>通行碼錯誤</h2>"
-                                + "<p>請輸入傳送端 App 上顯示的完整網址（包含 ?k=…）。</p>"));
+                                + "<p>請掃傳送端「原檔傳」畫面上的 QR Code，或輸入完整網址（包含 ?k=…）。</p>"));
                 return;
             }
 
             switch (path) {
                 case "/": send(out, 200, "text/html; charset=utf-8", bytes(WebPage.HTML)); break;
                 case "/api/info": send(out, 200, "application/json", bytes(info())); break;
-                case "/api/list": send(out, 200, "application/json",
-                        bytes(list(req.getQueryParameter("rid")))); break;
+                case "/api/list": send(out, 200, "application/json", bytes(list(req.getQueryParameter("rid")))); break;
                 case "/api/gps":
                 case "/api/ack":
                 case "/thumb":
                 case "/file": {
                     long id = longParam(req, "id");
-                    if (!ShareState.contains(id)) { // only photos the sender chose
-                        send(out, 403, "text/plain; charset=utf-8", bytes("這張照片沒有被分享"));
+                    Media.Item it = ShareState.contains(id) ? Media.item(ctx, id) : null;
+                    if (it == null) { // only what the sender chose
+                        send(out, 403, "text/plain; charset=utf-8", bytes("這個檔案沒有被分享"));
                         break;
                     }
-                    if (path.equals("/api/gps")) send(out, 200, "application/json", bytes(gps(id)));
-                    else if (path.equals("/api/ack")) {
+                    if (path.equals("/api/gps")) {
+                        int v = Media.location(ctx, it);
+                        send(out, 200, "application/json", bytes("{\"has\":" + (v == 1) + ",\"state\":" + v + "}"));
+                    } else if (path.equals("/api/ack")) {
                         // Sent by the receiver APP only after the file is saved and verified.
                         History.markSent(ctx, id, req.getQueryParameter("rid"), req.getQueryParameter("rname"));
                         ShareState.bump();
                         send(out, 200, "application/json", bytes("{\"ok\":true}"));
+                    } else if (path.equals("/thumb")) {
+                        thumb(out, it);
+                    } else {
+                        file(out, it);
                     }
-                    else if (path.equals("/thumb")) thumb(out, id);
-                    else file(out, id);
                     break;
                 }
                 case "/zip": zip(out, req.getQueryParameter("ids")); break;
@@ -166,8 +159,8 @@ public class PhotoServer extends Thread {
         return b.toString("UTF-8");
     }
 
-    private static void writeHead(OutputStream out, int code, String type, long length,
-                                  String extra) throws IOException {
+    private static void writeHead(OutputStream out, int code, String type, long length, String extra)
+            throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append("HTTP/1.1 ").append(code).append(code == 200 ? " OK" : " Error").append("\r\n");
         sb.append("Content-Type: ").append(type).append("\r\n");
@@ -192,69 +185,32 @@ public class PhotoServer extends Thread {
         try { return Long.parseLong(u.getQueryParameter(k)); } catch (Exception e) { return -1; }
     }
 
-    // ---------- media ----------
-
-    private boolean hasLocationPermission() {
-        return ctx.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-    }
-
-    private static final String[] COLS = {
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DISPLAY_NAME,
-            MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_ADDED,
-            MediaStore.Images.Media.MIME_TYPE,
-            MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
-    };
-
-    private static class Item {
-        long id; String name; long size; long taken; String mime; String bucket;
-    }
-
-    private static Item read(Cursor c) {
-        Item it = new Item();
-        it.id = c.getLong(0);
-        it.name = c.getString(1);
-        it.size = c.getLong(2);
-        long taken = c.isNull(3) ? 0 : c.getLong(3);
-        it.taken = taken > 0 ? taken : c.getLong(4) * 1000L;
-        it.mime = c.getString(5);
-        it.bucket = c.getString(6);
-        if (it.name == null) it.name = "IMG_" + it.id + ".jpg";
-        return it;
-    }
-
-    private Item item(long id) {
-        try (Cursor c = ctx.getContentResolver().query(IMAGES, COLS,
-                MediaStore.Images.Media._ID + "=?", new String[]{String.valueOf(id)}, null)) {
-            if (c != null && c.moveToFirst()) return read(c);
-        }
-        return null;
-    }
+    // ---------- endpoints ----------
 
     private String info() throws Exception {
         JSONObject o = new JSONObject();
-        o.put("location", hasLocationPermission());
-        o.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+        o.put("location", Media.hasLocationPermission(ctx));
+        o.put("device", Ids.deviceName());
         o.put("prefix", downloadName(""));
         o.put("sid", Ids.senderId(ctx));
         return o.toString();
     }
 
-    /** "sent" means: THIS receiver (rid) already confirmed it. Browsers have no rid → false. */
+    /** "sent" = THIS receiver (rid) already confirmed it. Browsers have no rid → false. */
     private String list(String rid) throws Exception {
         JSONObject o = new JSONObject();
         JSONArray arr = new JSONArray();
         for (long id : ShareState.list()) {
-            Item it = item(id);
+            Media.Item it = Media.item(ctx, id);
             if (it == null) continue;
             JSONObject j = new JSONObject();
             j.put("id", it.id);
             j.put("name", it.name);
             j.put("size", it.size);
             j.put("taken", it.taken);
+            j.put("mime", it.mime);
+            j.put("video", it.video);
+            j.put("duration", it.duration);
             j.put("sent", History.sentTo(ctx, it.id, rid));
             arr.put(j);
         }
@@ -263,67 +219,9 @@ public class PhotoServer extends Thread {
         return o.toString();
     }
 
-    /** Opens the photo; tries the un-redacted original first. Returns null on failure. */
-    private ParcelFileDescriptor openOriginal(long id, boolean[] isOriginal) {
-        Uri base = ContentUris.withAppendedId(IMAGES, id);
-        ContentResolver cr = ctx.getContentResolver();
-        if (hasLocationPermission()) {
-            try {
-                ParcelFileDescriptor pfd = cr.openFileDescriptor(MediaStore.setRequireOriginal(base), "r");
-                if (pfd != null) { isOriginal[0] = true; return pfd; }
-            } catch (Exception ignored) { }
-        }
+    private void thumb(OutputStream out, Media.Item it) throws IOException {
         try {
-            isOriginal[0] = false;
-            return cr.openFileDescriptor(base, "r");
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** null = cannot open; otherwise {lat, lon} or empty array when the photo has no GPS. */
-    static float[] readGps(Context ctx, long id) {
-        Uri base = ContentUris.withAppendedId(IMAGES, id);
-        ContentResolver cr = ctx.getContentResolver();
-        Uri u = base;
-        if (ctx.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION)
-                == PackageManager.PERMISSION_GRANTED) u = MediaStore.setRequireOriginal(base);
-        try (InputStream in = cr.openInputStream(u)) {
-            if (in == null) return null;
-            float[] ll = new float[2];
-            return new ExifInterface(in).getLatLong(ll) ? ll : new float[0];
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private String gps(long id) throws Exception {
-        JSONObject o = new JSONObject();
-        boolean[] orig = {false};
-        ParcelFileDescriptor pfd = openOriginal(id, orig);
-        o.put("original", orig[0]);
-        if (pfd == null) { o.put("error", true); return o.toString(); }
-        try (ParcelFileDescriptor p = pfd;
-             InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p.dup())) {
-            ExifInterface ex = new ExifInterface(in);
-            float[] ll = new float[2];
-            if (ex.getLatLong(ll)) {
-                o.put("has", true);
-                o.put("lat", ll[0]);
-                o.put("lon", ll[1]);
-            } else {
-                o.put("has", false);
-            }
-        } catch (Exception e) {
-            o.put("has", false);
-        }
-        return o.toString();
-    }
-
-    private void thumb(OutputStream out, long id) throws IOException {
-        try {
-            Bitmap bm = ctx.getContentResolver().loadThumbnail(
-                    ContentUris.withAppendedId(IMAGES, id), new Size(320, 320), null);
+            Bitmap bm = ctx.getContentResolver().loadThumbnail(it.uri(), new Size(320, 320), null);
             ByteArrayOutputStream b = new ByteArrayOutputStream();
             bm.compress(Bitmap.CompressFormat.JPEG, 80, b);
             send(out, 200, "image/jpeg", b.toByteArray());
@@ -332,68 +230,63 @@ public class PhotoServer extends Thread {
         }
     }
 
-    private static String disposition(String name) {
-        String ascii = name.replaceAll("[^A-Za-z0-9._-]", "_");
-        String enc;
-        try {
-            enc = URLEncoder.encode(name, "UTF-8").replace("+", "%20");
-        } catch (Exception e) {
-            enc = ascii;
-        }
-        return "Content-Disposition: attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + enc + "\r\n";
-    }
-
-    /** Prefix so received files are easy to find: search "原檔傳" in My Files. */
+    /** Prefix so browser downloads are easy to find: search "原檔傳" in My Files. */
     static String downloadName(String name) {
         return "原檔傳_" + name;
     }
 
-    private void file(OutputStream out, long id) throws IOException {
-        Item it = item(id);
-        boolean[] orig = {false};
-        ParcelFileDescriptor pfd = it == null ? null : openOriginal(id, orig);
-        if (pfd == null) {
-            send(out, 404, "text/plain; charset=utf-8", bytes("找不到照片"));
-            return;
+    private static String disposition(String name) {
+        String ascii = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        String enc;
+        try { enc = URLEncoder.encode(name, "UTF-8").replace("+", "%20"); } catch (Exception e) { enc = ascii; }
+        return "Content-Disposition: attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + enc + "\r\n";
+    }
+
+    private void file(OutputStream out, Media.Item it) throws IOException {
+        ParcelFileDescriptor pfd = Media.openFd(ctx, it);
+        if (pfd == null) { send(out, 404, "text/plain; charset=utf-8", bytes("找不到檔案")); return; }
+        try (ParcelFileDescriptor p = pfd; InputStream in = new FileInputStream(p.getFileDescriptor())) {
+            writeHead(out, 200, it.mime, p.getStatSize(), disposition(downloadName(it.name)));
+            copy(in, out);
+            out.flush();
         }
-        try (ParcelFileDescriptor p = pfd;
-             InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p.dup())) {
-            String type = it.mime == null ? "application/octet-stream" : it.mime;
-            writeHead(out, 200, type, p.getStatSize(),
-                    disposition(downloadName(it.name)) + "X-OrigShare-Original: " + orig[0] + "\r\n");
+    }
+
+    private void apk(OutputStream out) throws IOException {
+        java.io.File f = new java.io.File(ctx.getApplicationInfo().sourceDir);
+        String ver;
+        try { ver = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionName; }
+        catch (Exception e) { ver = ""; }
+        try (InputStream in = new FileInputStream(f)) {
+            writeHead(out, 200, "application/vnd.android.package-archive", f.length(),
+                    disposition("OrigShare-v" + ver + ".apk"));
             copy(in, out);
             out.flush();
         }
     }
 
     private void zip(OutputStream out, String ids) throws IOException {
-        if (ids == null || ids.isEmpty()) {
-            send(out, 400, "text/plain", bytes("no ids"));
-            return;
-        }
+        if (ids == null || ids.isEmpty()) { send(out, 400, "text/plain", bytes("no ids")); return; }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-        writeHead(out, 200, "application/zip", -1, disposition("OrigShare-" + stamp + ".zip"));
+        writeHead(out, 200, "application/zip", -1, disposition("原檔傳_" + stamp + ".zip"));
         ZipOutputStream z = new ZipOutputStream(out);
-        z.setLevel(Deflater.NO_COMPRESSION); // photos don't compress; keep it fast
+        z.setLevel(Deflater.NO_COMPRESSION); // photos/videos don't compress; keep it fast
         Set<String> used = new HashSet<>();
         for (String s : ids.split(",")) {
             long id;
             try { id = Long.parseLong(s.trim()); } catch (Exception e) { continue; }
             if (!ShareState.contains(id)) continue;
-            Item it = item(id);
+            Media.Item it = Media.item(ctx, id);
             if (it == null) continue;
-            boolean[] orig = {false};
-            ParcelFileDescriptor pfd = openOriginal(id, orig);
+            ParcelFileDescriptor pfd = Media.openFd(ctx, it);
             if (pfd == null) continue;
             String name = it.name;
             int dup = 1;
             while (!used.add(name)) {
                 int dot = it.name.lastIndexOf('.');
-                name = dot > 0 ? it.name.substring(0, dot) + "_" + (dup++) + it.name.substring(dot)
-                        : it.name + "_" + (dup++);
+                name = dot > 0 ? it.name.substring(0, dot) + "_" + (dup++) + it.name.substring(dot) : it.name + "_" + (dup++);
             }
-            try (ParcelFileDescriptor p = pfd;
-                 InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(p.dup())) {
+            try (ParcelFileDescriptor p = pfd; InputStream in = new FileInputStream(p.getFileDescriptor())) {
                 ZipEntry e = new ZipEntry(name);
                 e.setTime(it.taken);
                 z.putNextEntry(e);
@@ -403,7 +296,6 @@ public class PhotoServer extends Thread {
         }
         z.finish();
         out.flush();
-
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

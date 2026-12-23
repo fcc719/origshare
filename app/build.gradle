@@ -10,8 +10,8 @@ android {
         applicationId 'tw.fcc.origshare'
         minSdk 29          // Android 10: ACCESS_MEDIA_LOCATION + setRequireOriginal
         targetSdk 35
-        versionCode 7
-        versionName '1.6.0'
+        versionCode 8
+        versionName '1.7.0'
     }
 
     // Fixed key so new versions install over old ones. Not a secret: personal sideload tool only.

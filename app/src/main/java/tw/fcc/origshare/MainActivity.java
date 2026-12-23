@@ -23,20 +23,28 @@ public class MainActivity extends Activity {
         root.setPadding(dp(20), dp(24), dp(20), dp(20));
 
         root.addView(text("原檔傳", 30, true, 0xFF1B1D24));
-        root.addView(text("在兩支手機之間直接傳照片，保留拍攝位置。不經過任何網路伺服器。", 15, false, 0xFF6B7080));
+        root.addView(text("在兩支手機之間直接傳照片和影片，保留拍攝位置。不經過任何網路伺服器。", 15, false, 0xFF6B7080));
 
-        root.addView(choice("📤　傳出照片", "從這支手機選照片，讓另一支手機來拿",
-                0xFF2F5BD3, Color.WHITE, () -> startActivity(new Intent(this, SendActivity.class))), lp(28));
+        root.addView(choice("📤　傳出照片", "從這支手機選照片或影片，讓另一支手機來拿",
+                0xFF2F5BD3, Color.WHITE, () -> startActivity(new Intent(this, SendActivity.class))), lp(22));
         root.addView(choice("📥　接收照片", "掃對方畫面上的 QR Code，照片存進這支手機的「原檔傳」相簿",
                 Color.WHITE, 0xFF1B1D24, () -> startActivity(new Intent(this, ReceiveActivity.class))), lp(14));
+        root.addView(choice("🧹　整理重複照片", "找出完全相同、或只差拍攝資訊的照片和影片，選好後移到垃圾桶",
+                Color.WHITE, 0xFF1B1D24, () -> startActivity(new Intent(this, DedupActivity.class))), lp(14));
+        root.addView(choice("📲　分享這個 App", "顯示 QR Code，對方一掃就能下載安裝",
+                Color.WHITE, 0xFF1B1D24, () -> startActivity(new Intent(this, ShareAppActivity.class))), lp(14));
 
         TextView v = text("v" + versionName() + "　·　檢查更新", 13, false, 0xFF2F5BD3);
         v.setGravity(Gravity.CENTER);
         v.setPadding(0, dp(10), 0, dp(10));
         v.setOnClickListener(x -> Updater.check(this, true));
         root.addView(v, lp(28));
-        setContentView(root);
-        Bars.fit(root);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.setBackgroundColor(0xFFF6F7FB);
+        sv.setClipToPadding(false);
+        sv.addView(root);
+        setContentView(sv);
+        Bars.fit(sv);
         Updater.check(this, false);   // quiet: only speaks up when a newer version exists
     }
 

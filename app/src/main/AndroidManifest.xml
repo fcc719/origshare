@@ -9,6 +9,7 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <!-- The key permission: without it Android strips GPS from every photo we read. -->
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
@@ -50,6 +51,14 @@
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="fullSensor"
             tools:replace="screenOrientation" />
+        <activity
+            android:name=".DedupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".ShareAppActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
         <activity
             android:name=".PickerActivity"
             android:exported="false"

@@ -76,7 +76,9 @@ public class ReceiveActivity extends Activity {
     private static final int C_ACC = 0xFF2F5BD3, C_OK = 0xFF1E7F4E, C_BAD = 0xFFB42318;
 
     private static class Photo {
-        long id; String name; long taken;
+        long id; String name; long taken, duration;
+        String mime = "image/jpeg";
+        boolean video;
         int gps = -2;          // -2 unknown, 1 yes, 0 no
         String state = "";     // "", "dl", "ok", "err"
     }
@@ -93,6 +95,7 @@ public class ReceiveActivity extends Activity {
     private int version = -1;
     private boolean busy = false, alive = true;
     private Uri lastSaved;
+    private String lastMime = "image/*";
 
     private TextView title, sub, msg;
     private DecoratedBarcodeView scanner;
@@ -178,7 +181,7 @@ public class ReceiveActivity extends Activity {
         head.setOrientation(LinearLayout.VERTICAL);
         head.setPadding(dp(16), dp(12), dp(16), dp(8));
         title = text("接收照片", 21, true, 0xFF1B1D24);
-        sub = text("照片會存進相簿裡的「" + ALBUM + "」相簿", 13, false, 0xFF6B7080);
+        sub = text("照片和影片會存進相簿裡的「" + ALBUM + "」相簿", 13, false, 0xFF6B7080);
         head.addView(title);
         head.addView(sub);
         root.addView(head);
@@ -413,6 +416,9 @@ public class ReceiveActivity extends Activity {
                             p.id = o.optLong("id");
                             p.name = o.optString("name");
                             p.taken = o.optLong("taken");
+                            p.video = o.optBoolean("video");
+                            p.duration = o.optLong("duration");
+                            p.mime = o.optString("mime", p.video ? "video/mp4" : "image/jpeg");
                             photos.add(p);
                             ids.add(p.id);
                             if (seen.add(p.id) && !isReceived(p.id)) chosen.add(p.id);
@@ -477,7 +483,7 @@ public class ReceiveActivity extends Activity {
                     adapter.notifyDataSetChanged();
                 });
                 try {
-                    boolean gps = saveOne(p);
+                    boolean gps = saveOne(p, n, todo.size());
                     markReceived(p.id);
                     try {
                         Map<String, String> ack = id(p.id);
@@ -508,63 +514,111 @@ public class ReceiveActivity extends Activity {
         });
     }
 
-    /** Downloads to a temp file, checks the size, reads GPS, then publishes into Pictures/原檔傳. */
-    private boolean saveOne(Photo p) throws Exception {
-        File tmp = new File(getCacheDir(), "dl_" + p.id);
-        String mime;
-        long expect;
+    /**
+     * Photos: download to a temp file, check size, read GPS locally, then publish.
+     * Videos (can be GBs): stream straight into a pending MediaStore entry, check size, then publish;
+     * GPS comes from the sender's check — same bytes (size verified), same location.
+     * Everything lands in Pictures/原檔傳 so photos and videos share one album.
+     */
+    private boolean saveOne(Photo p, int n, int total) throws Exception {
+        ContentResolver cr = getContentResolver();
         HttpURLConnection c = open("/file", id(p.id));
-        try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(tmp)) {
+        File tmp = p.video ? null : new File(getCacheDir(), "dl_" + p.id);
+        Uri uri = null;
+        try {
+            InputStream in = c.getInputStream();
             if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
-            mime = c.getContentType();
-            expect = c.getContentLengthLong();
-            copy(in, out);
+            String mime = c.getContentType() != null ? c.getContentType() : p.mime;
+            long expect = c.getContentLengthLong();
+            Progress prog = new Progress(p, n, total, expect);
+
+            if (p.video) {
+                uri = insertPending(cr, p, mime);
+                try (OutputStream out = cr.openOutputStream(uri)) {
+                    if (out == null) throw new Exception("no stream");
+                    long got = copy(in, out, prog);
+                    if (expect > 0 && got != expect) throw new Exception("incomplete");
+                }
+                publish(cr, uri);
+                lastSaved = uri;
+                lastMime = "video/*";
+                int g = p.gps;
+                if (g < 0) {
+                    try { g = new JSONObject(getText("/api/gps", id(p.id))).optBoolean("has") ? 1 : 0; }
+                    catch (Exception e) { g = 0; }
+                }
+                return g == 1;
+            }
+
+            long got;
+            try (OutputStream out = new FileOutputStream(tmp)) { got = copy(in, out, prog); }
+            if (expect > 0 && got != expect) throw new Exception("incomplete");
+            boolean gps;
+            try { gps = new ExifInterface(tmp.getAbsolutePath()).getLatLong(new float[2]); }
+            catch (Exception e) { gps = false; }
+            uri = insertPending(cr, p, mime);
+            try (OutputStream out = cr.openOutputStream(uri); InputStream fin = new FileInputStream(tmp)) {
+                if (out == null) throw new Exception("no stream");
+                copy(fin, out, null);
+            }
+            publish(cr, uri);
+            lastSaved = uri;
+            lastMime = "image/*";
+            return gps;
+        } catch (Exception e) {
+            if (uri != null) try { cr.delete(uri, null, null); } catch (Exception ignored) { }
+            throw e;
         } finally {
             c.disconnect();
+            if (tmp != null) //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
         }
-        try {
-            if (expect > 0 && tmp.length() != expect) throw new Exception("incomplete");
+    }
 
-            boolean gps;
-            try {
-                gps = new ExifInterface(tmp.getAbsolutePath()).getLatLong(new float[2]);
-            } catch (Exception e) {
-                gps = false;
-            }
+    private Uri insertPending(ContentResolver cr, Photo p, String mime) throws Exception {
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, p.name);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + ALBUM);
+        if (p.taken > 0) v.put(MediaStore.MediaColumns.DATE_TAKEN, p.taken);
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri coll = p.video ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri uri = cr.insert(coll, v);
+        if (uri == null) throw new Exception("insert failed");
+        return uri;
+    }
 
-            ContentResolver cr = getContentResolver();
-            ContentValues v = new ContentValues();
-            v.put(MediaStore.Images.Media.DISPLAY_NAME, p.name);
-            v.put(MediaStore.Images.Media.MIME_TYPE, mime == null ? "image/jpeg" : mime);
-            v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + ALBUM);
-            if (p.taken > 0) v.put(MediaStore.Images.Media.DATE_TAKEN, p.taken);
-            v.put(MediaStore.Images.Media.IS_PENDING, 1);
-            Uri uri = cr.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v);
-            if (uri == null) throw new Exception("insert failed");
-            try {
-                try (OutputStream out = cr.openOutputStream(uri); InputStream in = new FileInputStream(tmp)) {
-                    if (out == null) throw new Exception("no stream");
-                    copy(in, out);
-                }
-                ContentValues done = new ContentValues();
-                done.put(MediaStore.Images.Media.IS_PENDING, 0);
-                cr.update(uri, done, null, null);
-            } catch (Exception e) {
-                cr.delete(uri, null, null);
-                throw e;
-            }
-            lastSaved = uri;
-            return gps;
-        } finally {
-            //noinspection ResultOfMethodCallIgnored
-            tmp.delete();
+    private static void publish(ContentResolver cr, Uri uri) {
+        ContentValues done = new ContentValues();
+        done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+        cr.update(uri, done, null, null);
+    }
+
+    /** Throttled progress line: "儲存中 2 / 5：VID_001.mp4　45%（120 / 268 MB）". */
+    private class Progress {
+        final Photo p; final int n, total; final long expect;
+        long last = 0;
+        Progress(Photo p, int n, int total, long expect) { this.p = p; this.n = n; this.total = total; this.expect = expect; }
+
+        void at(long got) {
+            long now = System.currentTimeMillis();
+            if (now - last < 400) return;
+            last = now;
+            String pct = expect > 0 ? "　" + (got * 100 / expect) + "%（" + mb(got) + " / " + mb(expect) + "）" : "　" + mb(got);
+            ui.post(() -> msg.setText("儲存中 " + n + " / " + total + "：" + p.name + pct));
         }
+    }
+
+    private static String mb(long b) {
+        return b >= 1024 * 1024 ? String.format(java.util.Locale.US, "%.1f MB", b / 1048576.0)
+                : (b / 1024) + " KB";
     }
 
     private void openGallery() {
         if (lastSaved == null) return;
         Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(lastSaved, "image/*");
+        i.setDataAndType(lastSaved, lastMime);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivity(i);
@@ -617,6 +671,7 @@ public class ReceiveActivity extends Activity {
                 f.addView(ck, lp);
                 f.addView(badge("gps"), badgeLp(Gravity.BOTTOM | Gravity.START));
                 f.addView(badge("st"), badgeLp(Gravity.BOTTOM | Gravity.END));
+                f.addView(badge("vid"), badgeLp(Gravity.TOP | Gravity.START));
                 cell = f;
             }
             Photo p = photos.get(pos);
@@ -641,6 +696,10 @@ public class ReceiveActivity extends Activity {
                     } catch (Exception ignored) { }
                 });
             }
+
+            TextView vid = cell.findViewWithTag("vid");
+            if (p.video) style(vid, "▶ " + Media.duration(p.duration), 0x99000000);
+            else vid.setVisibility(View.GONE);
 
             boolean on = chosen.contains(p.id);
             TextView ck = cell.findViewWithTag("ck");
@@ -714,9 +773,19 @@ public class ReceiveActivity extends Activity {
     // ---------- helpers ----------
 
     private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
-        byte[] buf = new byte[64 * 1024];
+        copy(in, out, null);
+    }
+
+    private static long copy(InputStream in, OutputStream out, Progress prog) throws java.io.IOException {
+        byte[] buf = new byte[256 * 1024];
+        long total = 0;
         int r;
-        while ((r = in.read(buf)) != -1) out.write(buf, 0, r);
+        while ((r = in.read(buf)) != -1) {
+            out.write(buf, 0, r);
+            total += r;
+            if (prog != null) prog.at(total);
+        }
+        return total;
     }
 
     private Button button(String s, boolean primary) {
