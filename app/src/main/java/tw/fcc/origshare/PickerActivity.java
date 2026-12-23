@@ -58,7 +58,7 @@ public class PickerActivity extends Activity {
                 return v.getByteCount() / 1024;
             }
         };
-        chosen.addAll(ShareState.list());
+        // Start fresh every time: earlier picks are not carried over.
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -66,7 +66,7 @@ public class PickerActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(16), dp(28), dp(12), dp(10));
+        bar.setPadding(dp(16), dp(12), dp(12), dp(10));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView t = new TextView(this);
@@ -110,6 +110,12 @@ public class PickerActivity extends Activity {
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         adapter = new Adapter();
         grid.setAdapter(adapter);
+        grid.setOnItemLongClickListener((p, v, pos, id) -> {
+            List<String> to = History.receivers(this, ids.get(pos));
+            android.widget.Toast.makeText(this, to.isEmpty() ? "還沒傳給任何人"
+                    : "已傳給：" + String.join("、", to), android.widget.Toast.LENGTH_LONG).show();
+            return true;
+        });
         grid.setOnItemClickListener((p, v, pos, id) -> {
             long pid = ids.get(pos);
             if (!chosen.remove(pid)) chosen.add(pid);
@@ -119,6 +125,7 @@ public class PickerActivity extends Activity {
         root.addView(grid, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
+        Bars.fit(root);
 
         loadIds();
         update();
@@ -143,7 +150,7 @@ public class PickerActivity extends Activity {
     }
 
     private void update() {
-        countText.setText("已選 " + chosen.size() + " 張（對方只看得到這些）\n📍有位置　⚠無位置　已傳＝傳過了");
+        countText.setText("已選 " + chosen.size() + " 張（對方只看得到這些）\n📍有位置　⚠無位置　已傳＝誰收過（長按照片看名單）");
         doneBtn.setText(chosen.isEmpty() ? "完成" : "分享 " + chosen.size() + " 張");
     }
 
@@ -242,9 +249,9 @@ public class PickerActivity extends Activity {
         type.setVisibility(label.isEmpty() ? View.GONE : View.VISIBLE);
 
         TextView sent = cell.findViewWithTag("sent");
-        boolean wasSent = History.isSent(this, id);
-        sent.setText("已傳");
-        sent.setVisibility(wasSent ? View.VISIBLE : View.GONE);
+        List<String> to = History.receivers(this, id);
+        sent.setText(to.isEmpty() ? "" : to.size() == 1 ? "已傳：" + shortName(to.get(0)) : "已傳 " + to.size() + " 人");
+        sent.setVisibility(to.isEmpty() ? View.GONE : View.VISIBLE);
 
         TextView g = cell.findViewWithTag("gps");
         g.setTag(R_GPS, id);
@@ -261,6 +268,10 @@ public class PickerActivity extends Activity {
                 });
             });
         }
+    }
+
+    private static String shortName(String n) {
+        return n.length() > 9 ? n.substring(0, 9) + "…" : n;
     }
 
     private void showGps(TextView g, Integer st) {

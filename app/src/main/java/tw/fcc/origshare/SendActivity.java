@@ -140,11 +140,12 @@ public class SendActivity extends Activity {
 
     private void buildUi() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setClipToPadding(false);
         scroll.setBackgroundColor(0xFFF6F7FB);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(18);
-        root.setPadding(pad, dp(32), pad, dp(32));
+        root.setPadding(pad, dp(12), pad, dp(24));
         scroll.addView(root);
 
         root.addView(text("原檔傳", 28, true, 0xFF1B1D24));
@@ -162,6 +163,7 @@ public class SendActivity extends Activity {
         root.addView(shareBox);
 
         setContentView(scroll);
+        Bars.fit(scroll);
     }
 
     private void refresh() {

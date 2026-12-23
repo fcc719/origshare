@@ -176,7 +176,7 @@ public class ReceiveActivity extends Activity {
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.VERTICAL);
-        head.setPadding(dp(16), dp(28), dp(16), dp(8));
+        head.setPadding(dp(16), dp(12), dp(16), dp(8));
         title = text("接收照片", 21, true, 0xFF1B1D24);
         sub = text("照片會存進相簿裡的「" + ALBUM + "」相簿", 13, false, 0xFF6B7080);
         head.addView(title);
@@ -246,6 +246,7 @@ public class ReceiveActivity extends Activity {
         root.addView(bottom);
 
         setContentView(root);
+        Bars.fit(root);
     }
 
     private void startScan() {
@@ -394,7 +395,9 @@ public class ReceiveActivity extends Activity {
             String b0 = base;
             pool.execute(() -> {
                 try {
-                    JSONObject j = new JSONObject(getText("/api/list", null));
+                    Map<String, String> who = new HashMap<>();
+                    who.put("rid", Ids.receiverId(this));
+                    JSONObject j = new JSONObject(getText("/api/list", who));
                     int v = j.getInt("version");
                     JSONArray arr = j.getJSONArray("items");
                     ui.post(() -> {
@@ -476,7 +479,12 @@ public class ReceiveActivity extends Activity {
                 try {
                     boolean gps = saveOne(p);
                     markReceived(p.id);
-                    try { getText("/api/ack", id(p.id)); } catch (Exception ignored) { }
+                    try {
+                        Map<String, String> ack = id(p.id);
+                        ack.put("rid", Ids.receiverId(this));
+                        ack.put("rname", Ids.deviceName());
+                        getText("/api/ack", ack);
+                    } catch (Exception ignored) { }
                     ok++;
                     if (gps) withGps++;
                     ui.post(() -> { p.state = "ok"; p.gps = gps ? 1 : 0; chosen.remove(p.id); });

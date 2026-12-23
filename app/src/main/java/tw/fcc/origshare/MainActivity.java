@@ -20,7 +20,7 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFFF6F7FB);
-        root.setPadding(dp(20), dp(48), dp(20), dp(20));
+        root.setPadding(dp(20), dp(24), dp(20), dp(20));
 
         root.addView(text("原檔傳", 30, true, 0xFF1B1D24));
         root.addView(text("在兩支手機之間直接傳照片，保留拍攝位置。不經過任何網路伺服器。", 15, false, 0xFF6B7080));
@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
         v.setOnClickListener(x -> Updater.check(this, true));
         root.addView(v, lp(28));
         setContentView(root);
+        Bars.fit(root);
         Updater.check(this, false);   // quiet: only speaks up when a newer version exists
     }
 

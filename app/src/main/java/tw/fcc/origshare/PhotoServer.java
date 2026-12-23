@@ -124,7 +124,8 @@ public class PhotoServer extends Thread {
             switch (path) {
                 case "/": send(out, 200, "text/html; charset=utf-8", bytes(WebPage.HTML)); break;
                 case "/api/info": send(out, 200, "application/json", bytes(info())); break;
-                case "/api/list": send(out, 200, "application/json", bytes(list())); break;
+                case "/api/list": send(out, 200, "application/json",
+                        bytes(list(req.getQueryParameter("rid")))); break;
                 case "/api/gps":
                 case "/api/ack":
                 case "/thumb":
@@ -137,7 +138,7 @@ public class PhotoServer extends Thread {
                     if (path.equals("/api/gps")) send(out, 200, "application/json", bytes(gps(id)));
                     else if (path.equals("/api/ack")) {
                         // Sent by the receiver APP only after the file is saved and verified.
-                        History.markSent(ctx, id);
+                        History.markSent(ctx, id, req.getQueryParameter("rid"), req.getQueryParameter("rname"));
                         ShareState.bump();
                         send(out, 200, "application/json", bytes("{\"ok\":true}"));
                     }
@@ -242,7 +243,8 @@ public class PhotoServer extends Thread {
         return o.toString();
     }
 
-    private String list() throws Exception {
+    /** "sent" means: THIS receiver (rid) already confirmed it. Browsers have no rid → false. */
+    private String list(String rid) throws Exception {
         JSONObject o = new JSONObject();
         JSONArray arr = new JSONArray();
         for (long id : ShareState.list()) {
@@ -253,7 +255,7 @@ public class PhotoServer extends Thread {
             j.put("name", it.name);
             j.put("size", it.size);
             j.put("taken", it.taken);
-            j.put("sent", History.isSent(ctx, it.id));
+            j.put("sent", History.sentTo(ctx, it.id, rid));
             arr.put(j);
         }
         o.put("version", ShareState.version());
