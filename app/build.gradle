@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'tw.fcc.origshare'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'tw.fcc.origshare'
+        minSdk 29          // Android 10: ACCESS_MEDIA_LOCATION + setRequireOriginal
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    // Fixed key so new versions install over old ones. Not a secret: personal sideload tool only.
+    signingConfigs {
+        shared {
+            storeFile file('origshare.keystore')
+            storePassword 'origshare'
+            keyAlias 'origshare'
+            keyPassword 'origshare'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.shared
+        }
+        debug {
+            signingConfig signingConfigs.shared
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
