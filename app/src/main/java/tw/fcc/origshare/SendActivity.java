@@ -271,6 +271,12 @@ public class SendActivity extends Activity {
         netHint.setGravity(Gravity.CENTER);
         c.addView(netHint);
 
+        TextView manual = text("手動輸入用　位址：" + a[1] + ":" + server.getPort() + "　通行碼：" + token,
+                16, true, 0xFF1B1D24);
+        manual.setGravity(Gravity.CENTER);
+        manual.setPadding(0, dp(8), 0, 0);
+        c.addView(manual);
+
         TextView u = text(url, 13, false, 0xFF6B7080);
         u.setTypeface(Typeface.MONOSPACE);
         u.setGravity(Gravity.CENTER);

@@ -33,8 +33,16 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.zxing.integration.android.IntentIntegrator;
-import com.google.zxing.integration.android.IntentResult;
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.widget.EditText;
+
+import com.google.zxing.BarcodeFormat;
+import com.journeyapps.barcodescanner.DecoratedBarcodeView;
+import com.journeyapps.barcodescanner.DefaultDecoderFactory;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -87,6 +95,9 @@ public class ReceiveActivity extends Activity {
     private Uri lastSaved;
 
     private TextView title, sub, msg;
+    private DecoratedBarcodeView scanner;
+    private Button scanBtn;
+    private boolean scanning = false;
     private LinearLayout connectBox;
     private GridView grid;
     private Button actionBtn, viewBtn;
@@ -121,14 +132,39 @@ public class ReceiveActivity extends Activity {
         super.onDestroy();
     }
 
+    private static final int REQ_CAMERA = 7;
+
     @Override
-    protected void onActivityResult(int req, int res, Intent data) {
-        IntentResult r = IntentIntegrator.parseActivityResult(req, res, data);
-        if (r != null) {
-            if (r.getContents() != null) connect(r.getContents());
-            return;
+    protected void onResume() {
+        super.onResume();
+        if (scanning) scanner.resume();
+    }
+
+    @Override
+    protected void onPause() {
+        scanner.pause();
+        super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(code, perms, results);
+        if (code != REQ_CAMERA) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startScan();
+        } else {
+            new AlertDialog.Builder(this)
+                    .setTitle("沒有相機權限")
+                    .setMessage("掃描 QR Code 需要相機。\n\n"
+                            + "可以：\n• 按「去設定」→ 權限 → 相機 → 允許\n"
+                            + "• 或改用「手動輸入」\n"
+                            + "• 或用手機內建的相機 App 掃對方的 QR Code，網頁打開後按「用原檔傳 App 接收」")
+                    .setPositiveButton("去設定", (d, w) -> startActivity(new Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", getPackageName(), null))))
+                    .setNegativeButton("關閉", null)
+                    .show();
         }
-        super.onActivityResult(req, res, data);
     }
 
     // ---------- UI ----------
@@ -152,19 +188,29 @@ public class ReceiveActivity extends Activity {
         connectBox.setPadding(dp(16), dp(8), dp(16), dp(8));
         connectBox.addView(text("1. 兩支手機連同一個 Wi-Fi，或連上對方的熱點\n"
                 + "2. 對方打開「原檔傳」→ 傳出照片 → 選好照片\n"
-                + "3. 按下面的按鈕，掃對方畫面上的 QR Code", 15, false, 0xFF3A3F4B));
-        Button scan = button("📷　掃描 QR Code", true);
-        scan.setOnClickListener(v -> startScan());
-        connectBox.addView(scan, full(16));
-        Button paste = button("或：貼上對方的網址", false);
-        paste.setOnClickListener(v -> {
-            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            CharSequence t = cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0
-                    ? cm.getPrimaryClip().getItemAt(0).coerceToText(this) : null;
-            if (t == null || t.length() == 0) toast("剪貼簿是空的");
-            else connect(t.toString().trim());
+                + "3. 按下面的「掃描」，對準對方畫面上的 QR Code", 15, false, 0xFF3A3F4B));
+
+        scanner = new DecoratedBarcodeView(this);
+        scanner.getBarcodeView().setDecoderFactory(
+                new DefaultDecoderFactory(java.util.Collections.singletonList(BarcodeFormat.QR_CODE)));
+        scanner.setStatusText("對準對方「原檔傳」畫面上的 QR Code");
+        scanner.setVisibility(View.GONE);
+        connectBox.addView(scanner, new LinearLayout.LayoutParams(-1, dp(340)));
+
+        scanBtn = button("📷　掃描 QR Code", true);
+        scanBtn.setOnClickListener(v -> {
+            if (scanning) stopScan();
+            else if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startScan();
+            else requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
         });
-        connectBox.addView(paste, full(8));
+        connectBox.addView(scanBtn, full(14));
+
+        Button manual = button("⌨　手動輸入（掃不到時用）", false);
+        manual.setOnClickListener(v -> manualDialog());
+        connectBox.addView(manual, full(8));
+
+        connectBox.addView(text("其他方法：用手機內建的相機 App 掃對方的 QR Code，會打開一個網頁，"
+                + "按網頁上的「用原檔傳 App 接收」就會回到這裡。", 13, false, 0xFF6B7080), full(12));
         root.addView(connectBox);
 
         grid = new GridView(this);
@@ -203,12 +249,84 @@ public class ReceiveActivity extends Activity {
     }
 
     private void startScan() {
-        IntentIntegrator ii = new IntentIntegrator(this);
-        ii.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE);
-        ii.setPrompt("對準對方「原檔傳」畫面上的 QR Code");
-        ii.setBeepEnabled(false);
-        ii.setOrientationLocked(false);
-        ii.initiateScan();
+        scanning = true;
+        scanner.setVisibility(View.VISIBLE);
+        scanBtn.setText("取消掃描");
+        scanner.resume();
+        scanner.decodeSingle(result -> {
+            String t = result.getText();
+            stopScan();
+            connect(t);
+        });
+    }
+
+    private void stopScan() {
+        scanning = false;
+        scanner.pause();
+        scanner.setVisibility(View.GONE);
+        scanBtn.setText("📷　掃描 QR Code");
+    }
+
+    /** Address + code typed by hand, or a pasted full link. */
+    private void manualDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        box.addView(text("請看對方「原檔傳」畫面 QR Code 下方的「位址」和「通行碼」，照著輸入：",
+                14, false, 0xFF3A3F4B));
+        EditText addr = new EditText(this);
+        addr.setHint("位址，例如 192.168.1.23:8080");
+        addr.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        box.addView(addr);
+        EditText code = new EditText(this);
+        code.setHint("通行碼（6 碼英數字）");
+        code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        box.addView(code);
+        box.addView(text("如果對方用 LINE 等傳了完整網址給你：複製網址後按「貼上網址」。", 13, false, 0xFF6B7080));
+
+        // Prefill from clipboard when it holds a valid link.
+        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        String clip = null;
+        try {
+            if (cm.hasPrimaryClip() && cm.getPrimaryClip().getItemCount() > 0)
+                clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this).toString().trim();
+        } catch (Exception ignored) { }
+        String[] parsed = parse(clip);
+        if (parsed != null) {
+            addr.setText(parsed[0]);
+            code.setText(parsed[1]);
+        }
+        final String fClip = clip;
+
+        new AlertDialog.Builder(this)
+                .setTitle("手動輸入")
+                .setView(box)
+                .setPositiveButton("連線", (d, w) -> {
+                    String a = addr.getText().toString().trim().replaceFirst("^https?://", "");
+                    String k = code.getText().toString().trim();
+                    if (a.isEmpty() || k.isEmpty()) { toast("位址和通行碼都要填"); return; }
+                    if (!a.contains(":")) a = a + ":8080";
+                    connect("http://" + a.replaceAll("/.*$", "") + "/?k=" + k);
+                })
+                .setNeutralButton("貼上網址", (d, w) -> {
+                    if (fClip == null || fClip.isEmpty()) toast("剪貼簿是空的：請先在 LINE 等 App 裡長按網址 → 複製");
+                    else connect(fClip);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** "http://1.2.3.4:8080/?k=abc" or "origshare://…" → {host:port, k}; null if not ours. */
+    private static String[] parse(String raw) {
+        if (raw == null) return null;
+        try {
+            Uri u = Uri.parse(raw.trim());
+            String k = u.getQueryParameter("k");
+            if (u.getHost() == null || u.getPort() <= 0 || k == null) return null;
+            return new String[]{u.getHost() + ":" + u.getPort(), k};
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void updateBar() {
@@ -224,13 +342,21 @@ public class ReceiveActivity extends Activity {
     // ---------- network ----------
 
     private void connect(String raw) {
-        Uri u = Uri.parse(raw);
-        String host = u.getHost(), k = u.getQueryParameter("k");
-        int port = u.getPort();
-        if (host == null || k == null || port <= 0) {
-            toast("這不是「原檔傳」的 QR Code／網址");
+        String[] pr = parse(raw);
+        if (pr == null) {
+            String shown = raw == null ? "" : raw.length() > 60 ? raw.substring(0, 60) + "…" : raw;
+            new AlertDialog.Builder(this)
+                    .setTitle("看不懂這個內容")
+                    .setMessage("讀到的是：\n" + shown + "\n\n"
+                            + "「原檔傳」的網址長這樣：\nhttp://192.168.1.23:8080/?k=ab3k9x\n\n"
+                            + "請掃對方「原檔傳 → 傳出照片」畫面上的 QR Code，或用「手動輸入」。")
+                    .setPositiveButton("知道了", null)
+                    .show();
             return;
         }
+        Uri u = Uri.parse("http://" + pr[0] + "/?k=" + pr[1]);
+        String host = u.getHost(), k = pr[1];
+        int port = u.getPort();
         base = "http://" + host + ":" + port;
         key = k;
         version = -1;
@@ -242,6 +368,7 @@ public class ReceiveActivity extends Activity {
             try {
                 JSONObject info = new JSONObject(getText("/api/info", null));
                 ui.post(() -> {
+                    sub.setTextColor(0xFF6B7080);
                     sid = info.optString("sid", host);
                     sub.setText("來自：" + info.optString("device") + "　→ 存進「" + ALBUM + "」相簿"
                             + (info.optBoolean("location") ? "" : "\n⚠ 對方沒開位置權限，照片會沒有位置"));
@@ -252,7 +379,9 @@ public class ReceiveActivity extends Activity {
                 });
             } catch (Exception e) {
                 ui.post(() -> {
-                    sub.setText("連不上對方。請確認：兩支手機在同一個 Wi-Fi（或你連著對方熱點），而且對方的「原檔傳」畫面開著。");
+                    sub.setText("連不上 " + host + "：\n• 兩支手機要在同一個 Wi-Fi，或你連著對方的熱點\n"
+                            + "• 對方的「原檔傳」畫面要開著\n• 飯店／咖啡廳 Wi-Fi 常會擋，改用對方熱點");
+                    sub.setTextColor(C_BAD);
                     base = null;
                 });
             }

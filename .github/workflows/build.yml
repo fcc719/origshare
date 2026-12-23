@@ -46,6 +46,9 @@ jobs:
           VER=$(grep -oP "versionName '\K[^']+" app/build.gradle)
           cp app/build/outputs/apk/release/app-release.apk "OrigShare-v${VER}.apk"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+          # Release notes = this version's section of the README changelog (shown in the in-app update dialog)
+          awk -v h="### v${VER}" 'index($0,h)==1 {f=1; next} /^### v/ && f {exit} f' README.md > notes.md
+          cat notes.md
 
       - uses: actions/upload-artifact@v4
         with:
@@ -58,4 +61,5 @@ jobs:
           tag_name: v${{ steps.apk.outputs.ver }}
           name: OrigShare v${{ steps.apk.outputs.ver }}
           files: OrigShare-v*.apk
+          body_path: notes.md
           make_latest: true

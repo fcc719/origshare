@@ -30,10 +30,13 @@ public class MainActivity extends Activity {
         root.addView(choice("📥　接收照片", "掃對方畫面上的 QR Code，照片存進這支手機的「原檔傳」相簿",
                 Color.WHITE, 0xFF1B1D24, () -> startActivity(new Intent(this, ReceiveActivity.class))), lp(14));
 
-        TextView v = text("v" + versionName(), 12, false, 0xFF9AA0AE);
+        TextView v = text("v" + versionName() + "　·　檢查更新", 13, false, 0xFF2F5BD3);
         v.setGravity(Gravity.CENTER);
+        v.setPadding(0, dp(10), 0, dp(10));
+        v.setOnClickListener(x -> Updater.check(this, true));
         root.addView(v, lp(28));
         setContentView(root);
+        Updater.check(this, false);   // quiet: only speaks up when a newer version exists
     }
 
     private LinearLayout.LayoutParams lp(int top) {
