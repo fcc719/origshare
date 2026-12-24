@@ -91,7 +91,8 @@ public class ReceiveActivity extends Activity {
     private final Set<Long> seen = new HashSet<>();
     private LruCache<Long, Bitmap> thumbs;
 
-    private String base, key, sid = "";
+    private String base, key, sid = "", peerName = "";
+    private LinearLayout lastConnBox;
     private int version = -1;
     private boolean busy = false, alive = true;
     private Uri lastSaved;
@@ -120,6 +121,7 @@ public class ReceiveActivity extends Activity {
         if (!TransferService.receiving) saver.execute(this::cleanupPending);
         Uri data = getIntent().getData();
         if (data != null) connect(data.toString());
+        else showLastConn();
     }
 
     @Override
@@ -190,6 +192,9 @@ public class ReceiveActivity extends Activity {
         connectBox = new LinearLayout(this);
         connectBox.setOrientation(LinearLayout.VERTICAL);
         connectBox.setPadding(dp(16), dp(8), dp(16), dp(8));
+        lastConnBox = new LinearLayout(this);
+        lastConnBox.setOrientation(LinearLayout.VERTICAL);
+        connectBox.addView(lastConnBox);
         connectBox.addView(text("1. 兩支手機連同一個 Wi-Fi，或連上對方的熱點\n"
                 + "2. 對方打開「原檔傳」→ 傳出照片 → 選好照片\n"
                 + "3. 按下面的「掃描」，對準對方畫面上的 QR Code", 15, false, 0xFF3A3F4B));
@@ -397,10 +402,13 @@ public class ReceiveActivity extends Activity {
                 ui.post(() -> {
                     sub.setTextColor(0xFF6B7080);
                     sid = info.optString("sid", host);
-                    sub.setText("來自：" + info.optString("device") + "　→ 存進「" + ALBUM + "」相簿"
+                    peerName = info.optString("device", host);
+                    sub.setText("來自：" + peerName + "　→ 存進「" + ALBUM + "」相簿"
                             + (info.optBoolean("location") ? "" : "\n⚠ 對方沒開位置權限，照片會沒有位置"));
                     connectBox.setVisibility(View.GONE);
                     grid.setVisibility(View.VISIBLE);
+                    saveLastConn();
+                    peerVersionCheck(info.optInt("vcode", 0), info.optString("vname", ""));
                     updateBar();
                     poll();
                 });
@@ -774,6 +782,97 @@ public class ReceiveActivity extends Activity {
         HttpURLConnection c = open("/thumb", m);
         try (InputStream in = c.getInputStream()) { return BitmapFactory.decodeStream(in); }
         finally { c.disconnect(); }
+    }
+
+    // ---------- version check (install the newer app over LAN) ----------
+
+    private int myVcode() {
+        try { return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); }
+        catch (Exception e) { return 0; }
+    }
+
+    private String myVname() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { return "?"; }
+    }
+
+    private void peerVersionCheck(int peerCode, String peerVname) {
+        if (peerCode <= 0) return;
+        int mine = myVcode();
+        if (peerCode > mine) {
+            // The other phone is newer: offer to download its APK straight from it (no internet needed).
+            String apk = base + "/app.apk";
+            new AlertDialog.Builder(this)
+                    .setTitle("對方是新版 v" + peerVname)
+                    .setMessage("你目前是 v" + myVname() + "。要直接從對方手機下載新版安裝嗎？\n\n"
+                            + "下載後點開檔案即可覆蓋安裝，照片與設定都會保留；不需要網路。")
+                    .setPositiveButton("下載新版", (dd, w) ->
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apk))))
+                    .setNegativeButton("先用舊版接收", null)
+                    .show();
+        } else if (peerCode < mine) {
+            // We are newer: the other (sending) phone should update from us.
+            new AlertDialog.Builder(this)
+                    .setTitle("對方是舊版 v" + peerVname)
+                    .setMessage("你是 v" + myVname() + "，比對方新。可以把你的新版分享給對方：\n\n"
+                            + "點「分享這個 App」→ 讓對方用相機掃 QR Code 下載。\n\n"
+                            + "版本不同通常仍可接收，但建議更新到一致。")
+                    .setPositiveButton("分享這個 App", (dd, w) ->
+                            startActivity(new Intent(this, ShareAppActivity.class)))
+                    .setNegativeButton("直接接收", null)
+                    .show();
+        }
+    }
+
+    // ---------- remember the last successful connection ----------
+
+    private void saveLastConn() {
+        getSharedPreferences("lastconn", MODE_PRIVATE).edit()
+                .putString("url", base + "/?k=" + key)
+                .putString("name", peerName)
+                .putLong("time", System.currentTimeMillis())
+                .apply();
+    }
+
+    private void showLastConn() {
+        if (lastConnBox == null) return;
+        lastConnBox.removeAllViews();
+        android.content.SharedPreferences p = getSharedPreferences("lastconn", MODE_PRIVATE);
+        String url = p.getString("url", null);
+        long when = p.getLong("time", 0);
+        // Offer it for a day; after that the IP/token is almost certainly stale.
+        if (url == null || System.currentTimeMillis() - when > 24 * 3600_000L) return;
+        String name = p.getString("name", "上次的裝置");
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0xFFE9EEFB);
+        g.setCornerRadius(dp(14));
+        card.setBackground(g);
+        card.addView(text("繼續上次連線", 15, true, C_ACC));
+        card.addView(text(name + "　·　不用重掃，對方的「原檔傳」還開著就能直接連", 13, false, 0xFF3A3F4B));
+        Button again = button("🔄　重新連線", true);
+        again.setOnClickListener(v -> connect(url));
+        card.addView(again, full(10));
+        lastConnBox.addView(card, full(0));
+        lastConnBox.addView(text("或重新掃描 ↓", 13, false, 0xFF6B7080), full(10));
+    }
+
+    @Override
+    public void onBackPressed() {
+        // After a transfer, Back returns to the connect screen (with "reconnect") instead of quitting.
+        if (grid.getVisibility() == View.VISIBLE && !busy) {
+            if (scanning) stopScan();
+            grid.setVisibility(View.GONE);
+            connectBox.setVisibility(View.VISIBLE);
+            sub.setText("照片和影片會存進相簿裡的「" + ALBUM + "」相簿");
+            sub.setTextColor(0xFF6B7080);
+            showLastConn();
+            return;
+        }
+        super.onBackPressed();
     }
 
     // ---------- local "already received" record ----------

@@ -197,6 +197,11 @@ public class PhotoServer extends Thread {
         o.put("device", Ids.deviceName());
         o.put("prefix", downloadName(""));
         o.put("sid", Ids.senderId(ctx));
+        try {
+            android.content.pm.PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            o.put("vcode", (int) pi.getLongVersionCode());
+            o.put("vname", pi.versionName);
+        } catch (Exception ignored) { }
         return o.toString();
     }
 
