@@ -227,6 +227,12 @@ public class ReceiveActivity extends Activity {
         adapter = new Adapter();
         grid.setAdapter(adapter);
         GridZoom.attach(grid, "receive_cols", () -> { thumbs.evictAll(); adapter.notifyDataSetChanged(); });
+        grid.setOnScrollListener(new android.widget.AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(android.widget.AbsListView v, int st) { }
+            @Override public void onScroll(android.widget.AbsListView v, int first, int visible, int count) {
+                if (count > 0 && first + visible >= count - 30 && photos.size() < total && !busy) loadPage(false);
+            }
+        });
         grid.setOnItemLongClickListener((par, v, pos, id) -> {
             Photo ph = photos.get(pos);
             String cap = ph.name + (ph.video ? "　▶ " + Media.duration(ph.duration) : "")
@@ -347,7 +353,13 @@ public class ReceiveActivity extends Activity {
     private void updateBar() {
         int got = 0;
         for (Photo p : photos) if (isReceived(p.id)) got++;
-        title.setText(photos.isEmpty() ? "等待對方選照片…" : "對方分享了 " + photos.size() + " 張（已收 " + got + " 張）");
+        if (openAll()) {
+            title.setText("對方開放了整個相簿（共 " + total + " 個）");
+            sub.setText("請自己挑選要的照片／影片。這個模式不留任何紀錄。"
+                    + (minutesLeft > 0 ? "　剩 " + minutesLeft + " 分鐘" : ""));
+        } else {
+            title.setText(photos.isEmpty() ? "等待對方選照片…" : "對方分享了 " + photos.size() + " 張（已收 " + got + " 張）");
+        }
         actionBtn.setVisibility(base == null ? View.GONE : View.VISIBLE);
         actionBtn.setEnabled(!busy && !chosen.isEmpty());
         actionBtn.setAlpha(actionBtn.isEnabled() ? 1f : 0.45f);
@@ -403,48 +415,93 @@ public class ReceiveActivity extends Activity {
         });
     }
 
+    private static final int PAGE = 150;
+    private String mode = "selected";   // "all" = sender opened the whole gallery
+    private int total = 0, minutesLeft = 0;
+    private boolean loadingPage = false;
+
+    private boolean openAll() { return "all".equals(mode); }
+
+    /** Every 3 s: a cheap check of the sender's version; reload page 1 only when it changed. */
     private void poll() {
         if (!alive || base == null) return;
         if (!busy) {
             String b0 = base;
             pool.execute(() -> {
                 try {
-                    Map<String, String> who = new HashMap<>();
-                    who.put("rid", Ids.receiverId(this));
-                    JSONObject j = new JSONObject(getText("/api/list", who));
+                    Map<String, String> m = new HashMap<>();
+                    m.put("limit", "0");
+                    JSONObject j = new JSONObject(getText("/api/list", m));
                     int v = j.getInt("version");
-                    JSONArray arr = j.getJSONArray("items");
+                    String md = j.optString("mode", "selected");
+                    int mins = j.optInt("minutes");
                     ui.post(() -> {
-                        if (!b0.equals(base) || busy || v == version) return;
+                        if (!b0.equals(base)) return;
+                        minutesLeft = mins;
+                        if (busy || v == version) { updateBar(); return; }
                         version = v;
-                        Map<Long, Photo> old = new HashMap<>();
-                        for (Photo p : photos) old.put(p.id, p);
-                        photos.clear();
-                        Set<Long> ids = new HashSet<>();
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject o = arr.optJSONObject(i);
-                            Photo p = old.containsKey(o.optLong("id")) ? old.get(o.optLong("id")) : new Photo();
-                            p.id = o.optLong("id");
-                            p.name = o.optString("name");
-                            p.taken = o.optLong("taken");
-                            p.size = o.optLong("size");
-                            p.video = o.optBoolean("video");
-                            p.duration = o.optLong("duration");
-                            p.mime = o.optString("mime", p.video ? "video/mp4" : "image/jpeg");
-                            photos.add(p);
-                            ids.add(p.id);
-                            if (seen.add(p.id) && !isReceived(p.id)) chosen.add(p.id);
-                        }
-                        chosen.retainAll(ids);
-                        adapter.notifyDataSetChanged();
-                        updateBar();
+                        mode = md;
+                        loadPage(true);
                     });
                 } catch (Exception e) {
-                    ui.post(() -> msg.setText("連線中斷：請確認對方的「原檔傳」畫面還開著。"));
+                    ui.post(() -> msg.setText("連線中斷：請確認對方有在分享（對方通知列顯示「分享中」）。"));
                 }
             });
         }
         ui.postDelayed(this::poll, 3000);
+    }
+
+    /** reset = start over from the newest; otherwise append the next page (open-all browsing). */
+    private void loadPage(boolean reset) {
+        if (loadingPage && !reset) return;
+        loadingPage = true;
+        int offset = reset ? 0 : photos.size();
+        String b0 = base;
+        pool.execute(() -> {
+            try {
+                Map<String, String> m = new HashMap<>();
+                m.put("rid", Ids.receiverId(this));
+                m.put("offset", String.valueOf(offset));
+                m.put("limit", String.valueOf(PAGE));
+                JSONObject j = new JSONObject(getText("/api/list", m));
+                JSONArray arr = j.getJSONArray("items");
+                int tot = j.optInt("total", arr.length());
+                String md = j.optString("mode", "selected");
+                ui.post(() -> {
+                    loadingPage = false;
+                    if (!b0.equals(base) || busy) return;
+                    mode = md;
+                    total = tot;
+                    Map<Long, Photo> old = new HashMap<>();
+                    for (Photo p : photos) old.put(p.id, p);
+                    if (reset) photos.clear();
+                    Set<Long> ids = new HashSet<>();
+                    for (Photo p : photos) ids.add(p.id);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        long pid = o.optLong("id");
+                        if (ids.contains(pid)) continue;
+                        Photo p = old.containsKey(pid) ? old.get(pid) : new Photo();
+                        p.id = pid;
+                        p.name = o.optString("name");
+                        p.taken = o.optLong("taken");
+                        p.size = o.optLong("size");
+                        p.video = o.optBoolean("video");
+                        p.duration = o.optLong("duration");
+                        p.mime = o.optString("mime", p.video ? "video/mp4" : "image/jpeg");
+                        photos.add(p);
+                        ids.add(pid);
+                        // Pre-select only what the sender picked for us; never the whole gallery.
+                        if (seen.add(pid) && !openAll() && !isReceived(pid)) chosen.add(pid);
+                    }
+                    if (reset) chosen.retainAll(ids);
+                    adapter.notifyDataSetChanged();
+                    updateBar();
+                });
+            } catch (Exception e) {
+                ui.post(() -> loadingPage = false);
+            }
+        });
     }
 
     private HttpURLConnection open(String path, Map<String, String> params) throws Exception {
@@ -487,6 +544,7 @@ public class ReceiveActivity extends Activity {
         TransferService.startReceiving(this, todo.size());
         saver.execute(() -> {
             int ok = 0, bad = 0, withGps = 0, skipped = 0;
+            Set<Long> savedNow = new HashSet<>();
             for (int i = 0; i < todo.size(); i++) {
                 Photo p = todo.get(i);
                 final int n = i + 1;
@@ -505,7 +563,8 @@ public class ReceiveActivity extends Activity {
                         gps = saveOne(p, n, todo.size());
                     }
                     markReceived(p.id);
-                    try {
+                    savedNow.add(p.id);
+                    if (!openAll()) try {
                         Map<String, String> ack = id(p.id);
                         ack.put("rid", Ids.receiverId(this));
                         ack.put("rname", Ids.deviceName());
@@ -520,11 +579,12 @@ public class ReceiveActivity extends Activity {
                 }
             }
             // Whole batch, not just this run: how many of everything shared are here, and with location?
-            List<Photo> batch = new ArrayList<>(photos);
+            // (Open-all mode: the "batch" is only what was saved now.)
+            List<Photo> batch = openAll() ? todo : new ArrayList<>(photos);
             int have = 0, located = 0;
             List<String> noLoc = new ArrayList<>();
             for (Photo p : batch) {
-                if (!isReceived(p.id)) continue;
+                if (openAll() ? !savedNow.contains(p.id) : !isReceived(p.id)) continue;
                 have++;
                 int g = p.gps;
                 if (g < 0) {
@@ -723,10 +783,12 @@ public class ReceiveActivity extends Activity {
     }
 
     private boolean isReceived(long id) {
+        if (openAll()) return false;   // open-whole-gallery mode keeps no records
         return prefs().getStringSet("ids", new HashSet<>()).contains(sid + ":" + id);
     }
 
     private synchronized void markReceived(long id) {
+        if (openAll()) return;
         Set<String> s = new HashSet<>(prefs().getStringSet("ids", new HashSet<>()));
         s.add(sid + ":" + id);
         prefs().edit().putStringSet("ids", s).apply();

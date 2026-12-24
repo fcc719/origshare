@@ -20,8 +20,36 @@ final class ShareState {
         version++;
     }
 
+    // "Open whole gallery": the sender lets the receiver browse everything, for a limited time.
+    private static long openUntil = 0;
+
+    static synchronized void openAll(int minutes) {
+        openUntil = System.currentTimeMillis() + minutes * 60_000L;
+        served = 0;
+        version++;
+    }
+
+    static synchronized void closeAll() {
+        if (openUntil != 0) { openUntil = 0; version++; }
+    }
+
+    /** Also expires the window when its time is up. */
+    static synchronized boolean isOpenAll() {
+        if (openUntil != 0 && System.currentTimeMillis() > openUntil) { openUntil = 0; version++; }
+        return openUntil != 0;
+    }
+
+    static synchronized int minutesLeft() {
+        return isOpenAll() ? (int) Math.ceil((openUntil - System.currentTimeMillis()) / 60_000.0) : 0;
+    }
+
+    /** Anything to serve at all? */
+    static synchronized boolean active() {
+        return isOpenAll() || !selected.isEmpty();
+    }
+
     static synchronized boolean contains(long id) {
-        return selected.contains(id);
+        return isOpenAll() || selected.contains(id);
     }
 
     static synchronized List<Long> list() {

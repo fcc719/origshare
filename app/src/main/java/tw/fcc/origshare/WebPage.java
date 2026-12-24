@@ -56,11 +56,12 @@ final class WebPage {
 </header>
 <div id="empty">對方還沒選照片，這頁會自動更新。</div>
 <div id="grid"></div>
+<button id="more" style="display:none;margin:12px auto 30px;">載入更多</button>
 <script>
 const K = new URLSearchParams(location.search).get('k');
 const q = (p, o={}) => p + '?' + new URLSearchParams({k:K, ...o});
 const grid = document.getElementById('grid');
-let items = [], version = -1, prefix = '原檔傳_';
+let items = [], version = -1, prefix = '原檔傳_', mode = 'selected', total = 0;
 const sel = new Set(), seen = new Set(), sentByBrowser = new Set(), gpsCache = new Map();
 
 if (!/Android/i.test(navigator.userAgent)) document.getElementById('app').style.display = 'none';  // iPhone: no app
@@ -84,7 +85,9 @@ function gpsBadge(el, id) {
 function render() {
   grid.innerHTML = '';
   document.getElementById('empty').style.display = items.length ? 'none' : 'block';
-  document.getElementById('title').textContent = items.length ? '對方分享了 ' + items.length + ' 張' : '等待對方選照片';
+  document.getElementById('title').textContent = mode === 'all' ? '對方開放了整個相簿（共 ' + total + ' 個，請自己挑）'
+      : items.length ? '對方分享了 ' + items.length + ' 張' : '等待對方選照片';
+  document.getElementById('more').style.display = items.length < total ? 'block' : 'none';
   for (const it of items) {
     const d = document.createElement('div');
     d.className = 't' + (sel.has(it.id) ? ' sel' : '');
@@ -113,16 +116,21 @@ function render() {
   bar();
 }
 
+async function page(reset) {
+  const j = await (await fetch(q('/api/list', {offset: reset ? 0 : items.length, limit: 150}))).json();
+  mode = j.mode || 'selected'; total = j.total || 0;
+  items = reset ? j.items : items.concat(j.items);
+  const ids = new Set(items.map(i => i.id));
+  for (const id of [...sel]) if (!ids.has(id)) sel.delete(id);
+  for (const it of j.items) if (!seen.has(it.id)) { seen.add(it.id); if (!it.sent && mode !== 'all') sel.add(it.id); }
+  render();
+}
+document.getElementById('more').onclick = () => page(false);
+
 async function poll() {
   try {
-    const j = await (await fetch(q('/api/list'))).json();
-    if (j.version !== version) {
-      version = j.version; items = j.items;
-      const ids = new Set(items.map(i => i.id));
-      for (const id of [...sel]) if (!ids.has(id)) sel.delete(id);
-      for (const it of items) if (!seen.has(it.id)) { seen.add(it.id); if (!it.sent) sel.add(it.id); }
-      render();
-    }
+    const j = await (await fetch(q('/api/list', {limit: 0}))).json();
+    if (j.version !== version) { version = j.version; await page(true); }
   } catch (e) {
     document.getElementById('title').textContent = '連線中斷：請確認對方的「原檔傳」畫面還開著';
   }

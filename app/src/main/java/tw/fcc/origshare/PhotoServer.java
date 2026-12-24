@@ -113,7 +113,8 @@ public class PhotoServer extends Thread {
             switch (path) {
                 case "/": send(out, 200, "text/html; charset=utf-8", bytes(WebPage.HTML)); break;
                 case "/api/info": send(out, 200, "application/json", bytes(info())); break;
-                case "/api/list": send(out, 200, "application/json", bytes(list(req.getQueryParameter("rid")))); break;
+                case "/api/list": send(out, 200, "application/json", bytes(list(req.getQueryParameter("rid"),
+                        (int) Math.max(0, longParam(req, "offset")), (int) longParam(req, "limit")))); break;
                 case "/api/gps":
                 case "/api/ack":
                 case "/thumb":
@@ -129,7 +130,9 @@ public class PhotoServer extends Thread {
                         send(out, 200, "application/json", bytes("{\"has\":" + (v == 1) + ",\"state\":" + v + "}"));
                     } else if (path.equals("/api/ack")) {
                         // Sent by the receiver APP only after the file is saved and verified.
-                        History.markSent(ctx, id, req.getQueryParameter("rid"), req.getQueryParameter("rname"));
+                        // Open-whole-gallery mode keeps no records.
+                        if (!ShareState.isOpenAll())
+                            History.markSent(ctx, id, req.getQueryParameter("rid"), req.getQueryParameter("rname"));
                         ShareState.bump();
                         send(out, 200, "application/json", bytes("{\"ok\":true}"));
                     } else if (path.equals("/thumb")) {
@@ -197,13 +200,48 @@ public class PhotoServer extends Thread {
         return o.toString();
     }
 
-    /** "sent" = THIS receiver (rid) already confirmed it. Browsers have no rid → false. */
-    private String list(String rid) throws Exception {
+    private java.util.List<Media.Item> galleryCache;
+    private int galleryCacheVersion = -1;
+    private long galleryCacheTime = 0;
+
+    /**
+     * limit = 0 → only {version, mode, minutes} (cheap, for polling); limit < 0 → everything.
+     * "sent" = THIS receiver (rid) already confirmed it. Browsers have no rid → false.
+     */
+    private String list(String rid, int offset, int limit) throws Exception {
         JSONObject o = new JSONObject();
+        boolean all = ShareState.isOpenAll();
+        o.put("version", ShareState.version());
+        o.put("mode", all ? "all" : "selected");
+        o.put("minutes", ShareState.minutesLeft());
+        if (limit == 0) return o.toString();
+
+        java.util.List<Media.Item> src;
+        if (all) {
+            synchronized (this) {
+                long now = System.currentTimeMillis();
+                if (galleryCache == null || galleryCacheVersion != ShareState.version() || now - galleryCacheTime > 30_000) {
+                    galleryCache = Media.all(ctx, true, true);
+                    galleryCacheVersion = ShareState.version();
+                    galleryCacheTime = now;
+                }
+                src = galleryCache;
+            }
+        } else {
+            src = new java.util.ArrayList<>();
+            for (long id : ShareState.list()) {
+                Media.Item it = Media.item(ctx, id);
+                if (it != null) src.add(it);
+            }
+        }
+        int from = Math.min(offset, src.size());
+        int to = limit < 0 ? src.size() : Math.min(src.size(), from + limit);
+        o.put("total", src.size());
+        o.put("offset", from);
+
         JSONArray arr = new JSONArray();
-        for (long id : ShareState.list()) {
-            Media.Item it = Media.item(ctx, id);
-            if (it == null) continue;
+        for (Media.Item it : src.subList(from, to)) {
+            long id = it.id;
             JSONObject j = new JSONObject();
             j.put("id", it.id);
             j.put("name", it.name);
@@ -212,10 +250,9 @@ public class PhotoServer extends Thread {
             j.put("mime", it.mime);
             j.put("video", it.video);
             j.put("duration", it.duration);
-            j.put("sent", History.sentTo(ctx, it.id, rid));
+            j.put("sent", !all && History.sentTo(ctx, it.id, rid));
             arr.put(j);
         }
-        o.put("version", ShareState.version());
         o.put("items", arr);
         return o.toString();
     }

@@ -93,6 +93,7 @@ public class TransferService extends Service {
         instance = this;
         if (intent != null && ACTION_STOP_SEND.equals(intent.getAction())) {
             sending = false;
+            ShareState.closeAll();
             ShareState.set(new java.util.ArrayList<>());
         }
         ensureChannels(this);
@@ -113,12 +114,24 @@ public class TransferService extends Service {
             wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "origshare:transfer");
             wake.acquire(6 * 60 * 60 * 1000L);
         }
+        ui.removeCallbacks(tick);
+        ui.postDelayed(tick, 30_000);
         if (wifi == null) {
             wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "origshare");
             wifi.acquire();
         }
         update();
     }
+
+    /** Open-whole-gallery countdown; stop sharing when the window closes and nothing else is shared. */
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (instance != TransferService.this) return;
+            if (sending && !ShareState.active()) { sending = false; if (!receiving) { shutdown(); return; } }
+            update();
+            ui.postDelayed(this, 30_000);
+        }
+    };
 
     private void update() {
         if (instance != this) return;
@@ -137,8 +150,10 @@ public class TransferService extends Service {
                             PendingIntent.FLAG_IMMUTABLE));
         } else {
             int n = ShareState.size(), served = ShareState.served();
+            boolean all = ShareState.isOpenAll();
             b.setSmallIcon(android.R.drawable.stat_sys_upload)
-                    .setContentTitle("原檔傳：分享中（" + n + " 個檔案）")
+                    .setContentTitle(all ? "原檔傳：整個相簿開放中（剩 " + ShareState.minutesLeft() + " 分鐘）"
+                            : "原檔傳：分享中（" + n + " 個檔案）")
                     .setContentText(served == 0 ? "等待對方接收。不用時請按「停止」。"
                             : "已被下載 " + served + " 次。不用時請按「停止」。")
                     .setContentIntent(PendingIntent.getActivity(this, 0,
@@ -153,6 +168,7 @@ public class TransferService extends Service {
     }
 
     private void shutdown() {
+        ui.removeCallbacks(tick);
         if (holdsServer) { holdsServer = false; ServerHolder.release(); }
         if (wake != null && wake.isHeld()) wake.release();
         wake = null;

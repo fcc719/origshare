@@ -76,6 +76,7 @@ public class SendActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        ticker.postDelayed(tick, 30_000);
         refresh();
     }
 
@@ -246,8 +247,9 @@ public class SendActivity extends Activity {
         // --- step 2: sender chooses photos ---
         int n = ShareState.size();
         // Keep serving in the background (foreground service) while something is shared.
-        if (n > 0 && !TransferService.sending) TransferService.startSending(this);
-        else if (n == 0 && TransferService.sending) TransferService.stopSending(this);
+        boolean all = ShareState.isOpenAll();
+        if ((n > 0 || all) && !TransferService.sending) TransferService.startSending(this);
+        else if (n == 0 && !all && TransferService.sending) TransferService.stopSending(this);
         View.OnClickListener pick = v -> startActivity(new Intent(this, PickerActivity.class));
         if (n == 0) {
             shareBox.addView(card("① 選擇要分享的照片／影片",
@@ -260,6 +262,7 @@ public class SendActivity extends Activity {
                             + "可以跳出畫面或關掉螢幕，會在背景繼續分享（通知列顯示「分享中」）。",
                     C_OK, C_OK_BG, "重新選擇", pick));
             Button stop = button("⏹　停止分享", false, v -> {
+                ShareState.closeAll();
                 ShareState.set(new java.util.ArrayList<>());
                 TransferService.stopSending(this);
                 Toast.makeText(this, "已停止分享，對方再也拿不到這些檔案", Toast.LENGTH_SHORT).show();
@@ -268,6 +271,21 @@ public class SendActivity extends Activity {
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
             slp.topMargin = dp(8);
             shareBox.addView(stop, slp);
+        }
+        // Opt-in: let the receiver browse the whole gallery, for a limited time.
+        View gap0 = new View(this);
+        shareBox.addView(gap0, new LinearLayout.LayoutParams(1, dp(10)));
+        if (all) {
+            shareBox.addView(card("🔓 整個相簿開放中（剩 " + ShareState.minutesLeft() + " 分鐘）",
+                    "對方可以瀏覽並下載這支手機裡所有照片和影片（含位置）。時間到會自動關閉，也不留傳送紀錄。",
+                    C_WARN, C_WARN_BG, "立刻關閉開放", v -> {
+                        ShareState.closeAll();
+                        if (ShareState.size() == 0) TransferService.stopSending(this);
+                        refresh();
+                    }));
+        } else {
+            Button openBtn = button("🔓　改成讓對方自己挑（開放整個相簿）", false, v -> confirmOpenAll());
+            shareBox.addView(openBtn, new LinearLayout.LayoutParams(-1, -2));
         }
         View gap = new View(this);
         shareBox.addView(gap, new LinearLayout.LayoutParams(1, dp(14)));
@@ -395,7 +413,38 @@ public class SendActivity extends Activity {
         return p;
     }
 
+    private void confirmOpenAll() {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("開放整個相簿？")
+                .setMessage("對方可以瀏覽並下載這支手機裡「所有」照片和影片，包含拍攝位置。\n\n"
+                        + "• 30 分鐘後自動關閉，也可以隨時按「立刻關閉開放」或通知列的「停止分享」\n"
+                        + "• 這個模式不留傳送紀錄\n"
+                        + "• 只對你信任的人、在你們兩支手機之間使用")
+                .setPositiveButton("開放 30 分鐘", (d, w) -> {
+                    ShareState.openAll(30);
+                    TransferService.startSending(this);
+                    refresh();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (ShareState.isOpenAll() || ShareState.size() > 0) refresh();
+            ticker.postDelayed(this, 30_000);
+        }
+    };
+
+    @Override
+    protected void onPause() {
+        ticker.removeCallbacks(tick);
+        super.onPause();
+    }
+
     private void revokeAndExit() {
+        ShareState.closeAll();
         ShareState.set(new java.util.ArrayList<>());
         TransferService.stopSending(this);
         if (Build.VERSION.SDK_INT >= 33) {
