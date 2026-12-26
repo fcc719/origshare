@@ -10,6 +10,9 @@ import android.os.Looper;
 import android.util.TypedValue;
 import android.view.ScaleGestureDetector;
 import android.widget.GridView;
+
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -55,6 +58,38 @@ final class GridZoom {
         grid.setOnTouchListener((v, e) -> {
             det.onTouchEvent(e);
             return e.getPointerCount() > 1;   // two fingers: zoom; one finger: normal scroll / tap
+        });
+    }
+
+    static void attachRecycler(RecyclerView rv, GridLayoutManager glm, String key, Runnable onChanged) {
+        Context c = rv.getContext();
+        final float[] acc = {1f};
+        ScaleGestureDetector det = new ScaleGestureDetector(c, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override public boolean onScaleBegin(ScaleGestureDetector dd) { acc[0] = 1f; return true; }
+
+            @Override public boolean onScale(ScaleGestureDetector dd) {
+                acc[0] *= dd.getScaleFactor();
+                int cols = glm.getSpanCount(), next = cols;
+                if (acc[0] > 1.25f && cols > 2) next = cols - 1;
+                else if (acc[0] < 0.8f && cols < 7) next = cols + 1;
+                if (next != cols) {
+                    acc[0] = 1f;
+                    glm.setSpanCount(next);
+                    glm.getSpanSizeLookup().invalidateSpanIndexCache();
+                    c.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putInt(key, next).apply();
+                    onChanged.run();
+                }
+                return true;
+            }
+        });
+        rv.addOnItemTouchListener(new RecyclerView.SimpleOnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(RecyclerView r, android.view.MotionEvent e) {
+                det.onTouchEvent(e);
+                return e.getPointerCount() > 1;
+            }
+            @Override public void onTouchEvent(RecyclerView r, android.view.MotionEvent e) {
+                det.onTouchEvent(e);
+            }
         });
     }
 

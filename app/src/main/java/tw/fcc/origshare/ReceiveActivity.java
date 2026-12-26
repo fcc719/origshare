@@ -806,8 +806,8 @@ public class ReceiveActivity extends Activity {
                     .setTitle("對方是新版 v" + peerVname)
                     .setMessage("你目前是 v" + myVname() + "。要直接從對方手機下載新版安裝嗎？\n\n"
                             + "下載後點開檔案即可覆蓋安裝，照片與設定都會保留；不需要網路。")
-                    .setPositiveButton("下載新版", (dd, w) ->
-                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(apk))))
+                    .setPositiveButton("下載並安裝", (dd, w) ->
+                            Installer.downloadAndInstall(this, apk, peerVname))
                     .setNegativeButton("先用舊版接收", null)
                     .show();
         } else if (peerCode < mine) {

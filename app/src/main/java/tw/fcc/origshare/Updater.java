@@ -61,8 +61,8 @@ final class Updater {
                                 .setMessage("目前是 v" + current + "。\n\n"
                                         + (notes.isEmpty() ? "" : notes + "\n\n")
                                         + "按「下載」會用瀏覽器下載新版 APK，下載完點開通知即可覆蓋安裝，照片與紀錄都會保留。")
-                                .setPositiveButton("下載", (d, w) ->
-                                        a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(fApk))))
+                                .setPositiveButton("下載並安裝", (d, w) ->
+                                        Installer.downloadAndInstall(a, fApk, latest))
                                 .setNegativeButton("以後再說", null)
                                 .show();
                     } else if (manual) {
